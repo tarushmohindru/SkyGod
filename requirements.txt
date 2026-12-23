@@ -1,0 +1,8 @@
+claude-agent-sdk>=0.2.204
+pynput>=1.8.2
+mss>=10.2
+pillow>=12
+numpy>=2
+sounddevice>=0.5
+faster-whisper>=1.2
+comtypes>=1.4; sys_platform == "win32"

@@ -1,0 +1,168 @@
+"""The full app with the real Claude Code engine, but with a scripted model on localhost.
+No sign-in is necessary and nothing goes to the internet."""
+import argparse
+import asyncio
+import json
+import os
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+from skydive.__main__ import App
+
+
+class ScriptedModel:
+    """Sends the next scripted block for each request that carries our tools."""
+
+    def __init__(self, script):
+        self.script, self.requests = list(script), []
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+                block = {"type": "text", "text": "ok"}
+                if any("desktop__act" in t.get("name", "") for t in body.get("tools", [])):
+                    outer.requests.append(body)
+                    if outer.script:
+                        block = outer.script.pop(0)
+                self.send_response(200)
+                self.send_header("content-type", "text/event-stream")
+                self.end_headers()
+                try:
+                    for event in outer.events(block, body["model"]):
+                        data = json.dumps(event)
+                        self.wfile.write(f"event: {event['type']}\ndata: {data}\n\n".encode())
+                except BrokenPipeError:
+                    pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.server.server_port}"
+
+    @staticmethod
+    def events(block, model):
+        tool = block["type"] == "tool_use"
+        start = {**block, "input": {}} if tool else {"type": "text", "text": ""}
+        delta = ({"type": "input_json_delta", "partial_json": json.dumps(block["input"])} if tool
+                 else {"type": "text_delta", "text": block["text"]})
+        usage = {"input_tokens": 1, "output_tokens": 1}
+        yield {"type": "message_start", "message": {
+            "id": f"msg_{time.monotonic_ns()}", "type": "message", "role": "assistant",
+            "model": model, "content": [], "stop_reason": None, "stop_sequence": None,
+            "usage": usage}}
+        yield {"type": "content_block_start", "index": 0, "content_block": start}
+        yield {"type": "content_block_delta", "index": 0, "delta": delta}
+        yield {"type": "content_block_stop", "index": 0}
+        yield {"type": "message_delta", "usage": usage, "delta": {
+            "stop_reason": "tool_use" if tool else "end_turn", "stop_sequence": None}}
+        yield {"type": "message_stop"}
+
+
+def call(name, **arguments):
+    return {"type": "tool_use", "id": f"toolu_{time.monotonic_ns()}",
+            "name": f"mcp__desktop__{name}", "input": arguments}
+
+
+def say(text):
+    return {"type": "text", "text": text}
+
+
+def results(request):
+    return [b for m in request["messages"] if isinstance(m["content"], list)
+            for b in m["content"] if b["type"] == "tool_result"]
+
+
+@pytest.fixture
+def run(monkeypatch, tmp_path):
+    for name in list(os.environ):
+        if name.startswith(("CLAUDE", "ANTHROPIC")):
+            monkeypatch.delenv(name)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    monkeypatch.setenv("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
+
+    def start(script, scenario):
+        model = ScriptedModel(script)
+        monkeypatch.setenv("ANTHROPIC_BASE_URL", model.url)
+
+        async def main():
+            app = App(argparse.Namespace(
+                task=None, model="claude-opus-5-6", effort="low", talk_key="f9",
+                whisper="", no_voice=True, quiet=True))
+            app.takeover.start = lambda: None   # Linux cannot tell our input from the user's
+            done = asyncio.Event()
+
+            async def lines():
+                while app.client is None or not app.client._query:
+                    await asyncio.sleep(0.02)
+                await scenario(app)
+                done.set()
+
+            driver = asyncio.create_task(lines())
+            runner = asyncio.create_task(app.run())
+            await asyncio.wait_for(asyncio.wait(
+                {driver, runner}, return_when=asyncio.FIRST_COMPLETED), 40)
+            if driver.done():
+                driver.result()
+            runner.cancel()
+            await asyncio.gather(runner, return_exceptions=True)
+            assert done.is_set()
+
+        monkeypatch.setattr(App, "_read_lines", lambda self, lines: None)
+        asyncio.run(main())
+        return model
+    return start
+
+
+def test_task_runs_and_pictures_reach_the_model(run):
+    async def scenario(app):
+        await app.command("Look at the screen")
+        await app.idle.wait()
+
+    model = run([call("look"), call("act", steps=[{"do": "wait", "seconds": 0.1}]),
+                 say("Done.")], scenario)
+    assert len(model.requests) == 3
+    first, second, third = model.requests
+    # Claude Code can add a placeholder that the model cannot call.
+    assert sorted(t["name"] for t in first["tools"] if not t.get("defer_loading")) == [
+        "mcp__desktop__act", "mcp__desktop__look", "mcp__desktop__zoom"]
+    kinds = [c["type"] for c in results(second)[0]["content"]]
+    assert kinds[:2] == ["text", "image"]
+    assert "looks the same" in json.dumps(results(third)[-1])
+
+
+def test_stop_ends_a_long_step_and_the_next_task_works(run):
+    took = {}
+
+    async def scenario(app):
+        await app.command("Wait for a long time")
+        await asyncio.sleep(3)
+        started = time.monotonic()
+        await app.command("Stop!")
+        await asyncio.wait_for(app.idle.wait(), 5)
+        took["stop"] = time.monotonic() - started
+        await app.command("Now do this")
+        await asyncio.wait_for(app.idle.wait(), 10)
+
+    model = run([call("act", steps=[{"do": "wait", "seconds": 25}]), say("New task done.")],
+                scenario)
+    assert took["stop"] < 2
+    assert "Now do this" in json.dumps(model.requests[-1]["messages"][-1])
+
+
+def test_correction_reaches_the_model_during_a_task(run):
+    async def scenario(app):
+        await app.command("Open the file")
+        await asyncio.sleep(2)
+        await app.command("No, the other file")
+        await app.idle.wait()
+
+    model = run([call("act", steps=[{"do": "wait", "seconds": 4}]), say("Changed.")], scenario)
+    assert "No, the other file" not in json.dumps(model.requests[0])
+    assert "No, the other file" in json.dumps(model.requests[1])

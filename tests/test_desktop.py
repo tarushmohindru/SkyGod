@@ -1,0 +1,208 @@
+"""These tests use the real mouse, keyboard and screen. On Linux, run them in Xvfb."""
+import os
+import queue
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from skydive.desktop import (RISKY_NAME, Desktop, StepError, Stopped, Takeover, find_named,
+                             parse_keys)
+from pynput import keyboard
+
+
+class Window:
+    def __init__(self):
+        self.process = subprocess.Popen(
+            [os.environ.get("TK_PYTHON", sys.executable), str(Path(__file__).with_name("window.py"))],
+            stdout=subprocess.PIPE, text=True)
+        self.lines, self.boxes = queue.Queue(), {}
+        threading.Thread(target=self._read, daemon=True).start()
+        while (line := self.lines.get(timeout=5)) != "ready":
+            _, name, *box = line.split()
+            self.boxes[name] = tuple(map(int, box))
+
+    def _read(self):
+        for line in self.process.stdout:
+            self.lines.put(line.strip())
+
+    def elements(self):
+        return [("edit", "File name", self.boxes["entry"]), ("button", "Save", self.boxes["button"])]
+
+
+@pytest.fixture
+def window():
+    w = Window()
+    yield w
+    w.process.kill()
+    w.process.wait()
+
+
+def make(window=None, approve=lambda q: True, front=("Test", "test.exe")):
+    return Desktop(approve, window.elements if window else lambda: [], lambda: front)
+
+
+def test_batch_types_presses_and_clicks(window):
+    desktop = make(window)
+    text, jpeg = desktop.look()
+    assert 'button "Save"' in text and jpeg
+    text, jpeg, ok = desktop.act([
+        {"do": "click", "name": "File name"},
+        {"do": "type", "text": "Héllo, World 42"},
+        {"do": "key", "keys": "enter"},
+        {"do": "key", "keys": "ctrl+s"},
+        {"do": "click", "name": "Save"},
+    ])
+    assert ok, text
+    assert window.lines.get(timeout=2) == "entry Héllo, World 42"
+    assert window.lines.get(timeout=2) == "ctrl-s"
+    assert window.lines.get(timeout=2) == "clicked"
+    assert jpeg, "the screen changed, so there must be a new picture"
+
+
+def test_no_picture_when_nothing_changed(window):
+    desktop = make(window)
+    desktop.look()
+    _, jpeg, ok = desktop.act([{"do": "wait", "seconds": 0.1}])
+    assert ok and jpeg is None
+
+
+def test_batch_stops_at_first_failure(window):
+    desktop = make(window)
+    text, _, ok = desktop.act([
+        {"do": "click", "name": "Missing", "timeout": 0.2},
+        {"do": "click", "name": "Save"}])
+    assert not ok and "Steps 2 to 2 were not run" in text
+    time.sleep(0.3)
+    assert window.lines.empty()
+
+
+def test_point_scales_to_real_pixels(window, monkeypatch):
+    monkeypatch.setattr("skydive.desktop.VIEW_WIDTH", 640)
+    desktop = make(window)
+    desktop.look()
+    assert desktop.scale == 2
+    x0, y0, x1, y1 = window.boxes["button"]
+    _, _, ok = desktop.act([{"do": "click", "at": [(x0 + x1) / 4, (y0 + y1) / 4]}])
+    assert ok and window.lines.get(timeout=2) == "clicked"
+    text, _, ok = desktop.act([{"do": "click", "at": [900, 10]}])
+    assert not ok and "outside" in text
+
+
+def test_risky_click_needs_approval(window):
+    questions = []
+    window.elements = lambda: [("button", "Delete all", window.boxes["button"])]
+    desktop = make(window, approve=lambda q: questions.append(q) or False)
+    desktop.look()
+    x0, y0, x1, y1 = window.boxes["button"]
+    for step in ({"do": "click", "name": "Delete all"},
+                 {"do": "click", "at": [(x0 + x1) / 2, (y0 + y1) / 2]}):
+        text, _, ok = desktop.act([step])
+        assert not ok and "did not allow" in text
+    assert len(questions) == 2 and window.lines.empty()
+
+
+@pytest.mark.parametrize("front,step", [
+    (("PowerShell", "windowsterminal.exe"), {"do": "type", "text": "dir"}),
+    (("Search", "searchhost.exe"), {"do": "type", "text": "cmd /c del x"}),
+    (("Notes", "notepad.exe"), {"do": "key", "keys": "win+r"}),
+])
+def test_command_routes_need_approval(front, step):
+    questions = []
+    desktop = make(approve=lambda q: questions.append(q) or False, front=front)
+    _, _, ok = desktop.act([step])
+    assert not ok and len(questions) == 1
+
+
+@pytest.mark.parametrize("keys,asks", [
+    ("win", 0), ("alt+tab", 0), ("win+r", 1), ("enter", 1), ("ctrl+v", 1)])
+def test_keys_that_leave_a_terminal_need_no_approval(keys, asks):
+    questions = []
+    desktop = make(approve=lambda q: questions.append(q) or False,
+                   front=("PowerShell", "windowsterminal.exe"))
+    desktop.act([{"do": "key", "keys": keys}])
+    assert len(questions) == asks
+
+
+def test_open_accepts_only_web_addresses(monkeypatch):
+    opened = []
+    monkeypatch.setattr("skydive.desktop.webbrowser.open", opened.append)
+    monkeypatch.setattr(Desktop, "_wait_for_change", lambda self, limit: None)
+    desktop = make()
+    assert desktop.act([{"do": "open", "url": "youtube.com/feed/history"}])[2]
+    for bad in ("file:///C:/Windows/System32/cmd.exe", "ms-settings://x", "C:\\x.exe", "https://"):
+        desktop.act([{"do": "open", "url": bad}])
+    assert opened[0] == "https://youtube.com/feed/history"
+    assert all(u.startswith("https://") for u in opened) and len(opened) <= 2
+
+
+def test_wait_ends_early_after_a_change(window):
+    desktop = make(window)
+    text, _, ok = desktop.act([{"do": "click", "name": "Save"}, {"do": "wait", "seconds": 0.5}])
+    assert ok, text
+    threading.Timer(0.4, window.process.kill).start()
+    started = time.monotonic()
+    desktop.act([{"do": "wait", "seconds": 10}])
+    assert time.monotonic() - started < 3
+
+
+def test_approval_time_is_not_counted_as_screen_time():
+    desktop = make(approve=lambda q: time.sleep(1) or True, front=("PS", "cmd.exe"))
+    desktop.act([{"do": "key", "keys": "shift"}])
+    assert desktop.approval_time >= 1 and desktop.step_times[0][1] < 1
+
+
+def test_stop_interrupts_typing(window):
+    desktop = make(window)
+    threading.Timer(0.3, desktop.stop.set).start()
+    started = time.monotonic()
+    with pytest.raises(Stopped):
+        desktop.act([{"do": "wait", "seconds": 20}])
+    assert time.monotonic() - started < 1
+
+
+def test_pause_holds_actions(window):
+    desktop = make(window)
+    desktop.may_run.clear()
+    worker = threading.Thread(target=desktop.act, args=([{"do": "click", "name": "Save"}],))
+    worker.start()
+    time.sleep(0.5)
+    assert window.lines.empty()
+    desktop.may_run.set()
+    worker.join(5)
+    assert window.lines.get(timeout=2) == "clicked"
+
+
+def test_takeover_ignores_our_own_and_small_moves():
+    desktop, reasons = make(), []
+    takeover = Takeover(desktop, reasons.append, "f9", lambda pressed: None)
+    takeover.active = True
+    desktop.target = (500, 500)
+    takeover._moved(10, 10)
+    takeover._moved(500, 500)                 # our own jump
+    takeover._moved(505, 503)                 # a small knock
+    takeover._pressed(keyboard.Key.f9)        # the talk key is not a stop
+    takeover._pressed(keyboard.Key.enter, True)
+    assert not reasons
+    desktop.asking = True
+    takeover._pressed(keyboard.Key.enter)
+    assert not reasons
+    desktop.asking = False
+    for i in range(10):
+        takeover._moved(520 + i * 20, 520)
+    assert reasons == ["you moved the mouse"] and desktop.stop.is_set()
+
+
+def test_names_and_keys():
+    a, b = ("button", "Save", (0, 0, 1, 1)), ("button", "Save as", (2, 2, 3, 3))
+    assert find_named([a, b], "save") == [a]
+    assert find_named([a, b], "sav") == [a, b]
+    assert parse_keys("Ctrl+Shift+S") == ["ctrl", "shift", "s"]
+    assert parse_keys("ctrl++") == ["ctrl", "+"]
+    assert parse_keys("win") == ["cmd"]
+    with pytest.raises(StepError):
+        parse_keys("ctrl+bogus")
+    assert RISKY_NAME.search("Send now") and not RISKY_NAME.search("Sender")

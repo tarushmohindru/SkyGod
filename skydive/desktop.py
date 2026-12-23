@@ -1,0 +1,451 @@
+"""The eyes and hands: screen capture, screen-change checks, mouse and keyboard."""
+import base64
+import io
+import re
+import sys
+import threading
+import time
+import webbrowser
+from urllib.parse import urlsplit
+
+import mss
+import numpy as np
+from PIL import Image
+from pynput import keyboard, mouse
+
+if sys.platform == "win32":
+    from . import windows
+else:
+    windows = None
+
+VIEW_WIDTH = 1366      # width in pixels of the picture that Claude sees
+MAX_ELEMENTS = 120
+
+RISKY_NAME = re.compile(
+    r"\b(send|submit|buy|purchase|pay|checkout|check out|place order|order now|delete|remove|"
+    r"uninstall|erase|transfer|publish|post|tweet|accept|agree|sign out|log out|"
+    r"shut down|restart|install)\b", re.I)
+SHELLS = {"cmd.exe", "powershell.exe", "pwsh.exe", "windowsterminal.exe", "wsl.exe",
+          "conhost.exe", "openconsole.exe", "regedit.exe", "mintty.exe"}
+SHELL_WORDS = re.compile(
+    r"\b(cmd|powershell|pwsh|wt|wsl|wscript|cscript|mshta|rundll32|regedit|reg)\b", re.I)
+RISKY_KEYS = {frozenset(k) for k in (("cmd", "r"), ("cmd", "x"), ("shift", "delete"))}
+
+KEY_NAMES = {
+    "win": "cmd", "windows": "cmd", "super": "cmd", "meta": "cmd", "control": "ctrl",
+    "return": "enter", "escape": "esc", "del": "delete", "pageup": "page_up",
+    "pagedown": "page_down", "pgup": "page_up", "pgdn": "page_down", "capslock": "caps_lock",
+    "arrowup": "up", "arrowdown": "down", "arrowleft": "left", "arrowright": "right",
+    "option": "alt", "printscreen": "print_screen",
+}
+MODIFIERS = {"ctrl", "alt", "shift", "cmd"}
+
+
+class Stopped(Exception):
+    """The user stopped the work, or took the mouse or keyboard."""
+
+
+class StepError(Exception):
+    """A step could not be done. The text goes back to Claude."""
+
+
+def parse_keys(combo):
+    """'ctrl+shift+s' -> ['ctrl', 'shift', 's']. 'ctrl++' means ctrl and plus."""
+    combo = combo.strip()
+    if combo.endswith("+"):
+        parts = [p for p in combo[:-1].split("+") if p] + ["+"]
+    else:
+        parts = combo.split("+")
+    names = []
+    for part in parts:
+        part = part.strip().lower().replace(" ", "_")
+        part = KEY_NAMES.get(part, part)
+        if len(part) != 1 and not hasattr(keyboard.Key, part):
+            raise StepError(f"Unknown key: {part!r}")
+        names.append(part)
+    return names
+
+
+def find_named(elements, name):
+    """Find one control by name. An exact match wins over a partial match."""
+    want = " ".join(name.lower().split())
+    exact = [e for e in elements if e[1].lower() == want]
+    found = exact or [e for e in elements if want in e[1].lower()]
+    unique = {e[2]: e for e in found}
+    return list(unique.values())
+
+
+class Desktop:
+    def __init__(self, approve, elements=None, front_window=None):
+        """approve(question) -> bool asks the user. The other two can be replaced in tests."""
+        if windows:
+            windows.set_dpi_aware()
+        self.approve = approve
+        self.elements = elements or (windows.Elements() if windows else lambda: [])
+        self.front_window = front_window or (
+            windows.front_window if windows else lambda: ("", ""))
+        self.mouse = mouse.Controller()
+        self.keyboard = keyboard.Controller()
+        self.stop = threading.Event()       # set: stop now
+        self.may_run = threading.Event()    # clear: pause, the user is speaking
+        self.may_run.set()
+        self.asking = False                 # an approval box is open
+        self.answered = 0.0                 # when the last approval box closed
+        self.approval_time = 0.0            # seconds spent in approval boxes in this call
+        self.step_times = []                # (step, seconds) for this call
+        self.target = None                  # where we last put the mouse
+        self.allowed_shells = set()
+        self.shown = None                   # small copy of the last picture sent to Claude
+        self._sct = None
+
+    # ---- eyes ----
+    def grab(self):
+        if self._sct is None:
+            self._sct = mss.MSS()
+        self.monitor = self._sct.monitors[1]
+        shot = self._sct.grab(self.monitor)
+        return Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
+
+    @staticmethod
+    def _small(image):
+        return np.asarray(image.convert("L").resize((160, 90), Image.BILINEAR), np.int16)
+
+    @staticmethod
+    def _differs(a, b):
+        return a is None or b is None or int(np.abs(a - b).max()) > 6
+
+    def settle(self, first=0.12, quiet=0.12, limit=1.5):
+        """Watch the screen and return as soon as it stops moving, not after a fixed wait."""
+        self._sleep(first)
+        end = time.monotonic() + limit
+        last, since = self._small(self.grab()), time.monotonic()
+        while time.monotonic() < end and time.monotonic() - since < quiet:
+            self._sleep(0.03)
+            now = self._small(self.grab())
+            if self._differs(last, now):
+                last, since = now, time.monotonic()
+
+    @property
+    def scale(self):
+        """Real pixels for each pixel of Claude's picture."""
+        return max(1.0, self.monitor["width"] / VIEW_WIDTH)
+
+    def _to_screen(self, point):
+        x, y = float(point[0]), float(point[1])
+        w, h = self.monitor["width"] / self.scale, self.monitor["height"] / self.scale
+        if not (0 <= x < w and 0 <= y < h):
+            raise StepError(f"[{x:.0f}, {y:.0f}] is outside the {w:.0f}x{h:.0f} screen")
+        return (self.monitor["left"] + round(x * self.scale),
+                self.monitor["top"] + round(y * self.scale))
+
+    def _to_view(self, x, y):
+        return (round((x - self.monitor["left"]) / self.scale),
+                round((y - self.monitor["top"]) / self.scale))
+
+    @staticmethod
+    def _jpeg(image):
+        data = io.BytesIO()
+        image.save(data, "JPEG", quality=80)
+        return base64.b64encode(data.getvalue()).decode()
+
+    def look(self, only_if_changed=False):
+        """Return (text, jpeg or None)."""
+        image = self.grab()
+        small = self._small(image)
+        title, process = self.front_window()
+        text = f"Front window: {title or 'unknown'}" + (f" ({process})" if process else "")
+        if only_if_changed and not self._differs(self.shown, small):
+            return text + "\nThe screen looks the same as in the last picture.", None
+        self.shown = small
+        size = (round(image.width / self.scale), round(image.height / self.scale))
+        jpeg = self._jpeg(image.resize(size, Image.LANCZOS) if size != image.size else image)
+        lines = []
+        for kind, name, (x0, y0, x1, y1) in self.elements():
+            x, y = self._to_view((x0 + x1) / 2, (y0 + y1) / 2)
+            if 0 <= x < size[0] and 0 <= y < size[1]:
+                lines.append(f'{kind} "{name[:70]}" [{x}, {y}]')
+        lines = list(dict.fromkeys(lines))
+        if len(lines) > MAX_ELEMENTS:
+            lines = lines[:MAX_ELEMENTS] + [f"({len(lines) - MAX_ELEMENTS} more not listed)"]
+        text += f"\nPicture size: {size[0]}x{size[1]}"
+        if lines:
+            text += "\nControls:\n" + "\n".join(lines)
+        return text, jpeg
+
+    def zoom(self, region):
+        """A part of the screen at full detail."""
+        image = self.grab()
+        x0, y0, x1, y1 = (float(v) * self.scale for v in region)
+        box = (max(0, int(x0)), max(0, int(y0)),
+               min(image.width, int(x1)), min(image.height, int(y1)))
+        if box[2] - box[0] < 4 or box[3] - box[1] < 4:
+            raise StepError("The region must be [left, top, right, bottom] and not empty")
+        part = image.crop(box)
+        grow = min(3, VIEW_WIDTH / part.width, 900 / part.height)
+        part = part.resize((max(1, round(part.width * grow)), max(1, round(part.height * grow))),
+                           Image.LANCZOS)
+        return self._jpeg(part)
+
+    # ---- safety ----
+    def check(self):
+        """Call before each physical action. Waits while paused; raises when stopped."""
+        while not self.may_run.wait(0.05):
+            if self.stop.is_set():
+                break
+        if self.stop.is_set():
+            raise Stopped
+
+    def _sleep(self, seconds):
+        if self.stop.wait(seconds):
+            raise Stopped
+
+    def _ask(self, question):
+        self.asking = True
+        opened = time.monotonic()
+        try:
+            allowed = self.approve(question)
+        finally:
+            self.asking = False
+            self.answered = time.monotonic()
+            self.approval_time += self.answered - opened
+        self.check()
+        if not allowed:
+            raise StepError("The user did not allow this step. Do not try it another way.")
+        self._sleep(0.3)  # let the box close and the app come back to the front
+
+    def _guard_click(self, x, y, name):
+        if name is None:
+            under = [e for e in self.elements()
+                     if e[2][0] <= x < e[2][2] and e[2][1] <= y < e[2][3]]
+            if under:
+                name = min(under, key=lambda e: (e[2][2] - e[2][0]) * (e[2][3] - e[2][1]))[1]
+        # Long names are content, such as an email subject, and not a button label.
+        if name and len(name) <= 40 and RISKY_NAME.search(name):
+            self._ask(f'Claude wants to click "{name}" in "{self.front_window()[0]}".')
+
+    def _guard_keys(self, names=(), text=""):
+        title, process = self.front_window()
+        # The app itself runs in a terminal, so Claude must be able to leave it without a box.
+        leaves = "cmd" in names or list(names) == ["alt", "tab"]
+        if process in SHELLS and process not in self.allowed_shells and not leaves:
+            self._ask(f'Claude wants to type in "{title}" ({process}). It can run commands there. '
+                      "If you select Yes, this stays allowed for this app until you give a new task.")
+            self.allowed_shells.add(process)
+        if frozenset(names) in RISKY_KEYS:
+            self._ask(f"Claude wants to press {'+'.join(names)}.")
+        in_start = process in ("searchhost.exe", "startmenuexperiencehost.exe", "searchapp.exe")
+        if text and (in_start or title == "Run") and SHELL_WORDS.search(text):
+            self._ask(f'Claude wants to type "{text[:200]}" in {title or "Start"}.')
+
+    # ---- hands ----
+    def _move(self, x, y):
+        self.check()
+        self.target = (x, y)
+        self.mouse.position = (x, y)
+
+    def _locate(self, step):
+        """Return screen x, y and the control name (None when only a point was given)."""
+        if step.get("name"):
+            end = time.monotonic() + float(step.get("timeout", 3))
+            while True:
+                self.check()
+                found = find_named(self.elements(), step["name"])
+                if found or time.monotonic() > end:
+                    break
+                self._sleep(0.1)
+            if not found:
+                raise StepError(f'No control named "{step["name"]}". Use "at" with a point.')
+            if len(found) > 1:
+                options = ", ".join(
+                    f'{k} "{n[:50]}" [{", ".join(map(str, self._to_view((b[0] + b[2]) / 2, (b[1] + b[3]) / 2)))}]'
+                    for k, n, b in found[:8])
+                raise StepError(f'"{step["name"]}" matches more than one control: {options}')
+            _, name, (x0, y0, x1, y1) = found[0]
+            return (x0 + x1) // 2, (y0 + y1) // 2, name
+        if step.get("at"):
+            return (*self._to_screen(step["at"]), None)
+        raise StepError('This step needs "name" or "at"')
+
+    def do_click(self, step):
+        x, y, name = self._locate(step)
+        self._guard_click(x, y, name)
+        button = getattr(mouse.Button, step.get("button", "left"))
+        self._move(x, y)
+        time.sleep(0.02)
+        with self._held(step.get("hold", "")):
+            self.mouse.click(button, int(step.get("count", 1)))
+        self.settle()
+
+    def do_move(self, step):
+        x, y, _ = self._locate(step)
+        self._move(x, y)
+        self.settle()
+
+    def do_drag(self, step):
+        x0, y0 = self._to_screen(step["at"])
+        x1, y1 = self._to_screen(step["to"])
+        self._move(x0, y0)
+        self.mouse.press(mouse.Button.left)
+        try:
+            for i in range(1, 16):
+                self._move(x0 + (x1 - x0) * i // 15, y0 + (y1 - y0) * i // 15)
+                time.sleep(0.012)
+        finally:
+            self.mouse.release(mouse.Button.left)
+        self.settle()
+
+    def do_scroll(self, step):
+        if step.get("at") or step.get("name"):
+            x, y, _ = self._locate(step)
+            self._move(x, y)
+        self.check()
+        n = int(step.get("amount", 5))
+        dx, dy = {"down": (0, -n), "up": (0, n), "right": (n, 0), "left": (-n, 0)}[
+            step.get("direction", "down")]
+        self.mouse.scroll(dx, dy)
+        self.settle()
+
+    def do_type(self, step):
+        text = step["text"]
+        self._guard_keys(text=text)
+        if windows and windows.caps_lock_on():
+            self.keyboard.tap(keyboard.Key.caps_lock)
+        for i in range(0, len(text), 20):  # small parts, so that a stop acts at once
+            self.check()
+            self.keyboard.type(text[i:i + 20])
+            time.sleep(0.005)
+        self.settle(first=0.05)
+
+    def _held(self, combo):
+        names = parse_keys(combo) if combo else []
+        return self.keyboard.pressed(*(getattr(keyboard.Key, n) for n in names if n in MODIFIERS))
+
+    def do_key(self, step):
+        names = parse_keys(step["keys"])
+        self._guard_keys(names=names)
+        keys = [n if len(n) == 1 else getattr(keyboard.Key, n) for n in names]
+        for _ in range(min(100, int(step.get("count", 1)))):
+            self.check()
+            with self.keyboard.pressed(*keys[:-1]):
+                self.keyboard.tap(keys[-1])
+        self.settle()
+
+    def do_wait(self, step):
+        if step.get("name"):
+            self._locate({"name": step["name"], "timeout": step.get("timeout", 10)})
+        else:
+            self._wait_for_change(min(30, float(step.get("seconds", 1))))
+
+    def _wait_for_change(self, limit):
+        """Wait at most `limit` seconds. Continue early when the screen changes and is then still."""
+        end = time.monotonic() + limit
+        first = last = self._small(self.grab())
+        changed, since = False, time.monotonic()
+        while (now := time.monotonic()) < end:
+            if changed and now - since > 0.4:
+                return
+            self._sleep(min(0.05, end - now))
+            current = self._small(self.grab())
+            changed = changed or self._differs(first, current)
+            if self._differs(last, current):
+                last, since = current, time.monotonic()
+
+    def do_open(self, step):
+        """Open a web page in the default browser. Only web addresses, never files or programs."""
+        url = step["url"].strip()
+        if "://" not in url:
+            url = "https://" + url
+        parts = urlsplit(url)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            raise StepError("Only http and https addresses can be opened")
+        self.check()
+        webbrowser.open(url)
+        self._wait_for_change(5)
+
+    def act(self, steps):
+        """Run the steps in order. Stop at the first failure. Return (text, jpeg, ok)."""
+        self.grab()  # sets self.monitor
+        done, ok = [], True
+        self.approval_time, self.step_times = 0.0, []
+        for number, step in enumerate(steps, 1):
+            kind = step.get("do")
+            started, asked = time.monotonic(), self.approval_time
+            try:
+                handler = getattr(self, f"do_{kind}", None)
+                if not handler:
+                    raise StepError(f"Unknown step: {kind!r}")
+                self.check()
+                handler(step)
+                done.append(f"{number}. {kind}: done")
+            except (StepError, KeyError, ValueError, TypeError, AttributeError) as error:
+                reason = f"missing field {error}" if isinstance(error, KeyError) else error
+                done.append(f"{number}. {kind}: FAILED. {reason}")
+                if number < len(steps):
+                    done.append(f"Steps {number + 1} to {len(steps)} were not run.")
+                ok = False
+                break
+            finally:
+                spent = time.monotonic() - started - (self.approval_time - asked)
+                self.step_times.append((kind, spent))
+        text, jpeg = self.look(only_if_changed=True)
+        return "\n".join(done) + "\n" + text, jpeg, ok
+
+
+class Takeover:
+    """Notices the user's own mouse and keyboard. pynput marks the events that we
+    make as injected, so only physical input counts."""
+
+    def __init__(self, desktop, on_takeover, talk_key, on_talk):
+        self.desktop, self.on_takeover, self.on_talk = desktop, on_takeover, on_talk
+        self.talk_key = getattr(keyboard.Key, talk_key)
+        self.talking = False
+        self.active = False       # True while Claude works
+        self.last, self.travel, self.since = None, 0, 0
+        self.listeners = [
+            mouse.Listener(on_move=self._moved, on_click=self._clicked),
+            keyboard.Listener(on_press=self._pressed, on_release=self._released),
+        ]
+
+    def start(self):
+        for listener in self.listeners:
+            listener.start()
+
+    def _take(self, why):
+        # The user needs their mouse or keyboard to answer an approval box.
+        answering = self.desktop.asking or time.monotonic() - self.desktop.answered < 1
+        if self.active and not answering:
+            self.active = False
+            self.desktop.stop.set()
+            self.on_takeover(why)
+
+    def _moved(self, x, y, injected=False):
+        target = self.desktop.target
+        ours = target and abs(x - target[0]) < 4 and abs(y - target[1]) < 4
+        now = time.monotonic()
+        if injected or ours or self.last is None or now - self.since > 0.5:
+            self.travel = 0       # small knocks of the desk do not count
+        else:
+            self.travel += abs(x - self.last[0]) + abs(y - self.last[1])
+        self.last, self.since = (x, y), now
+        if self.travel > 80:
+            self.travel = 0
+            self._take("you moved the mouse")
+
+    def _clicked(self, x, y, button, pressed, injected=False):
+        if pressed and not injected:
+            self._take("you clicked")
+
+    def _pressed(self, key, injected=False):
+        if injected:
+            return
+        if key == self.talk_key:
+            if not self.talking:
+                self.talking = True
+                self.on_talk(True)
+        else:
+            self._take("you pressed a key")
+
+    def _released(self, key, injected=False):
+        if not injected and key == self.talk_key and self.talking:
+            self.talking = False
+            self.on_talk(False)

@@ -7,9 +7,10 @@ import threading
 import time
 from pathlib import Path
 
+import numpy as np
 import pytest
 
-from skydive.desktop import (RISKY_NAME, Desktop, StepError, Stopped, Takeover, find_named,
+from skydive.desktop import (RISKY_NAME, Desktop, StepError, Stillness, Stopped, Takeover, find_named,
                              parse_keys)
 from pynput import keyboard
 
@@ -130,7 +131,7 @@ def test_keys_that_leave_a_terminal_need_no_approval(keys, asks):
 def test_open_accepts_only_web_addresses(monkeypatch):
     opened = []
     monkeypatch.setattr("skydive.desktop.webbrowser.open", opened.append)
-    monkeypatch.setattr(Desktop, "_wait_for_change", lambda self, limit: None)
+    monkeypatch.setattr(Desktop, "_wait_for_change", lambda self, limit, quiet: None)
     desktop = make()
     assert desktop.act([{"do": "open", "url": "youtube.com/feed/history"}])[2]
     for bad in ("file:///C:/Windows/System32/cmd.exe", "ms-settings://x", "C:\\x.exe", "https://"):
@@ -147,6 +148,40 @@ def test_wait_ends_early_after_a_change(window):
     started = time.monotonic()
     desktop.act([{"do": "wait", "seconds": 10}])
     assert time.monotonic() - started < 3
+
+
+def frames(paint, count=60):
+    """Feed made frames at 20 per second of made-up time. Return the still time at each frame."""
+    clock, seen = [0.0], []
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("skydive.desktop.time.monotonic", lambda: clock[0])
+        still = Stillness(np.zeros((90, 160), np.int16))
+        for i in range(count):
+            clock[0] += 0.05
+            frame = np.zeros((90, 160), np.int16)
+            paint(frame, i)
+            still.add(frame)
+            seen.append(still.seconds)
+    return seen
+
+
+def test_a_playing_video_counts_as_still():
+    noise = np.random.default_rng(1)
+
+    def video(frame, i):
+        frame[20:60, 30:110] = noise.integers(0, 255, (40, 80))
+    assert max(frames(video)[:12]) >= 0.4
+
+
+def test_new_content_beside_a_video_is_not_still():
+    noise = np.random.default_rng(1)
+
+    def page(frame, i):
+        frame[20:60, 30:80] = noise.integers(0, 255, (40, 50))
+        for row in range(max(0, i - 20)):       # comments load, one line at a time
+            frame[row, 120:150] = 200
+    seen = frames(page, 60)
+    assert seen[19] >= 0.4 and max(seen[21:]) < 0.12
 
 
 def test_approval_time_is_not_counted_as_screen_time():

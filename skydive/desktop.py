@@ -6,11 +6,12 @@ import sys
 import threading
 import time
 import webbrowser
+from collections import deque
 from urllib.parse import urlsplit
 
 import mss
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageFilter
 from pynput import keyboard, mouse
 
 if sys.platform == "win32":
@@ -75,6 +76,32 @@ def find_named(elements, name):
     return list(unique.values())
 
 
+class Stillness:
+    """Tells how long the screen has been still. Areas that change all the time, such as
+    a playing video, do not count: otherwise the screen would never become still."""
+
+    def __init__(self, frame):
+        self.last, self.since = frame, time.monotonic()
+        self.recent = deque(maxlen=6)
+
+    def add(self, frame):
+        changed = np.abs(frame - self.last) > 6
+        self.last = frame
+        self.recent.append(changed)
+        if not changed.any():
+            return
+        moving = np.sum(self.recent, axis=0) >= 3
+        if moving.any():  # include the cells near a moving cell
+            area = Image.fromarray(moving.astype(np.uint8) * 255).filter(ImageFilter.MaxFilter(13))
+            changed = changed & (np.asarray(area) == 0)  # a copy: `recent` keeps the full one
+        if changed.any():
+            self.since = time.monotonic()
+
+    @property
+    def seconds(self):
+        return time.monotonic() - self.since
+
+
 class Desktop:
     def __init__(self, approve, elements=None, front_window=None):
         """approve(question) -> bool asks the user. The other two can be replaced in tests."""
@@ -118,12 +145,10 @@ class Desktop:
         """Watch the screen and return as soon as it stops moving, not after a fixed wait."""
         self._sleep(first)
         end = time.monotonic() + limit
-        last, since = self._small(self.grab()), time.monotonic()
-        while time.monotonic() < end and time.monotonic() - since < quiet:
+        still = Stillness(self._small(self.grab()))
+        while time.monotonic() < end and still.seconds < quiet:
             self._sleep(0.03)
-            now = self._small(self.grab())
-            if self._differs(last, now):
-                last, since = now, time.monotonic()
+            still.add(self._small(self.grab()))
 
     @property
     def scale(self):
@@ -336,19 +361,17 @@ class Desktop:
         else:
             self._wait_for_change(min(30, float(step.get("seconds", 1))))
 
-    def _wait_for_change(self, limit):
+    def _wait_for_change(self, limit, quiet=0.4):
         """Wait at most `limit` seconds. Continue early when the screen changes and is then still."""
         end = time.monotonic() + limit
-        first = last = self._small(self.grab())
-        changed, since = False, time.monotonic()
+        first, changed = self._small(self.grab()), False
+        still = Stillness(first)
         while (now := time.monotonic()) < end:
-            if changed and now - since > 0.4:
+            if changed and still.seconds > quiet:
                 return
             self._sleep(min(0.05, end - now))
-            current = self._small(self.grab())
-            changed = changed or self._differs(first, current)
-            if self._differs(last, current):
-                last, since = current, time.monotonic()
+            still.add(self._small(self.grab()))
+            changed = changed or self._differs(first, still.last)
 
     def do_open(self, step):
         """Open a web page in the default browser. Only web addresses, never files or programs."""
@@ -360,7 +383,7 @@ class Desktop:
             raise StepError("Only http and https addresses can be opened")
         self.check()
         webbrowser.open(url)
-        self._wait_for_change(5)
+        self._wait_for_change(4, quiet=0.2)
 
     def act(self, steps):
         """Run the steps in order. Stop at the first failure. Return (text, jpeg, ok)."""

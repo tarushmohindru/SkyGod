@@ -11,6 +11,7 @@ from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions, ClaudeSDKCli
                               ResultMessage, TextBlock, create_sdk_mcp_server, tool)
 
 from .desktop import Desktop, StepError, Stopped, Takeover, windows
+from .status import Status
 
 STOP_WORDS = re.compile(r"^\W*(stop|cancel|halt|wait|never mind|stop it|stop now)\W*$", re.I)
 
@@ -82,11 +83,13 @@ class App:
         self.desktop = Desktop(self.approve)
         self.takeover = Takeover(self.desktop, self.took_over, args.talk_key, self.talk)
         self.speaker = windows.Speaker() if windows and not args.quiet else None
+        self.status = Status()
         self.microphone = None
         self.client = None
         self.idle = asyncio.Event()
         self.idle.set()
         self.mark = time.monotonic()
+        self.reply = ""
 
     # ---- tools for Claude ----
     async def on_hands(self, work, *args):
@@ -121,7 +124,9 @@ class App:
             return run
 
         def act(args):
-            print("  " + " > ".join(describe(s) for s in args["steps"]))
+            steps = [describe(s) for s in args["steps"]]
+            print("  " + " > ".join(steps))
+            self.status.show("Claude: " + ", ".join(steps))
             return self.desktop.act(args["steps"])
 
         def look(args):
@@ -149,12 +154,14 @@ class App:
     # ---- the user ----
     def approve(self, question):
         print(f"  ? {question}")
+        self.status.show("Claude needs your approval")
         if windows:
             return windows.ask_yes_no(question)
         return False
 
     def took_over(self, why):           # called on a listener thread
         print(f"\n  Stopped, because {why}.")
+        self.status.show(f"Stopped, because {why}", "stop", 5)
         asyncio.run_coroutine_threadsafe(self.halt(), self.loop)
 
     def talk(self, pressed):            # called on a listener thread
@@ -167,6 +174,7 @@ class App:
             try:
                 self.microphone.start()
                 print("\n  Listening...")
+                self.status.show("Listening...", "listen")
             except Exception as error:
                 print(f"\n  The microphone did not start: {error}")
         else:
@@ -179,6 +187,7 @@ class App:
             print(f"  Speech input failed: {error}")
             text = ""
         print(f"  You: {text}" if text else "  No words heard.")
+        self.status.show(f"You: {text}" if text else "No words heard", "listen", 3)
         if text:
             asyncio.run_coroutine_threadsafe(self.command(text), self.loop).result()
         self.desktop.may_run.set()
@@ -192,6 +201,7 @@ class App:
     async def command(self, text):
         """A new task, a correction during a task, or a stop word."""
         if STOP_WORDS.match(text):
+            self.status.show("Stopped", "stop", 5)
             await self.halt()
             return
         if self.desktop.stop.is_set():
@@ -200,6 +210,8 @@ class App:
         if self.idle.is_set():
             self.desktop.allowed_shells.clear()
             self.mark = time.monotonic()
+            self.reply = ""
+            self.status.show("Claude is thinking... Move the mouse or press a key to stop")
         self.idle.clear()
         self.takeover.active = True
         await self.client.query(text)     # during a task, Claude reads it after the current step
@@ -213,13 +225,19 @@ class App:
                 started = started or time.monotonic()
                 for block in message.content:
                     if isinstance(block, TextBlock) and block.text.strip():
-                        print(f"\nClaude: {block.text.strip()}")
+                        self.reply = block.text.strip()
+                        print(f"\nClaude: {self.reply}")
                         if self.speaker and not self.desktop.stop.is_set():
-                            self.speaker.say(block.text.strip()[:400])
+                            self.speaker.say(self.reply[:400])
             elif isinstance(message, ResultMessage):
                 if message.is_error and not self.desktop.stop.is_set():
                     print(f"\nError: {message.result or message.subtype}")
                 self.takeover.active = False
+                if not self.desktop.stop.is_set():
+                    seconds = message.duration_ms / 1000
+                    self.status.show(f"Error after {seconds:.1f} s. See the terminal" if message.is_error
+                                     else f"Done in {seconds:.1f} s. {self.reply}",
+                                     "stop" if message.is_error else "done", 8)
                 self.idle.set()
                 print(f"  [task time {message.duration_ms / 1000:.1f}s, "
                       f"{message.num_turns} turns]\n> ", end="", flush=True)
@@ -255,6 +273,9 @@ class App:
             if self.args.task:
                 await self.command(self.args.task)
                 await self.idle.wait()
+                if self.speaker:
+                    await asyncio.to_thread(self.speaker.finish)
+                await asyncio.sleep(3)    # keep the last status on the screen for a moment
             else:
                 lines = asyncio.Queue()
                 threading.Thread(target=self._read_lines, args=(lines,), daemon=True).start()

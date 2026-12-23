@@ -171,5 +171,12 @@ class Speaker:
     def say(self, text):
         self.pool.submit(self._say, text)
 
+    def finish(self, timeout=15):
+        """Wait until the speech ends, so that the app does not close during a sentence."""
+        def wait():
+            if self.voice is not None:
+                self.voice.WaitUntilDone(int(timeout * 1000))
+        self.pool.submit(wait).result(timeout + 1)
+
     def hush(self):
         self.say("")

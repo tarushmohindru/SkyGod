@@ -35,6 +35,9 @@ against your plan limits. If you give this app to other people, they must use AP
 | Change the model or effort | `--model claude-sonnet-5-6 --effort low` |
 | Use a language other than English | `--whisper small` |
 
+A label at the top of the screen shows what Claude does. It becomes green with the total time when
+the task is done, and red when the task stops. Claude does not see this label.
+
 ## How it works
 
 1. **Look.** Claude gets one picture and a list of controls, with names and positions, from

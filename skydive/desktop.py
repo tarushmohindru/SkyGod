@@ -121,6 +121,7 @@ class Desktop:
         self.approval_time = 0.0            # seconds spent in approval boxes in this call
         self.step_times = []                # (step, seconds) for this call
         self.target = None                  # where we last put the mouse
+        self.settle_limit = 1.5             # the longest time to watch the screen after a step
         self.allowed_shells = set()
         self.shown = None                   # small copy of the last picture sent to Claude
         self._sct = None
@@ -141,10 +142,10 @@ class Desktop:
     def _differs(a, b):
         return a is None or b is None or int(np.abs(a - b).max()) > 6
 
-    def settle(self, first=0.12, quiet=0.12, limit=1.5):
+    def settle(self, first=0.12, quiet=0.12, limit=None):
         """Watch the screen and return as soon as it stops moving, not after a fixed wait."""
         self._sleep(first)
-        end = time.monotonic() + limit
+        end = time.monotonic() + (self.settle_limit if limit is None else limit)
         still = Stillness(self._small(self.grab()))
         while time.monotonic() < end and still.seconds < quiet:
             self._sleep(0.03)
@@ -358,6 +359,7 @@ class Desktop:
     def do_wait(self, step):
         if step.get("name"):
             self._locate({"name": step["name"], "timeout": step.get("timeout", 10)})
+            self.settle(first=0, limit=0.5)
         else:
             self._wait_for_change(min(30, float(step.get("seconds", 1))))
 
@@ -382,8 +384,25 @@ class Desktop:
         if parts.scheme not in ("http", "https") or not parts.hostname:
             raise StepError("Only http and https addresses can be opened")
         self.check()
+        title, before = self.front_window()[0], {e[:2] for e in self.elements()}
         webbrowser.open(url)
-        self._wait_for_change(4, quiet=0.2)
+        self._wait_for_page(title, before)
+
+    def _wait_for_page(self, old_title, before, limit=6):
+        """Wait until a new page has its controls: the title is new, and the number of new
+        controls is the same in two checks. Without a control list, watch the screen only."""
+        end, last = time.monotonic() + limit, 0
+        while time.monotonic() < end:
+            self._sleep(0.25)
+            new = len({e[:2] for e in self.elements()} - before)
+            # A page that was already open has no new title and no new controls.
+            late = time.monotonic() > end - limit + 3.5
+            loaded = new > 5 and self.front_window()[0] != old_title
+            if abs(new - last) <= 2 and (loaded or late):
+                return self.settle(first=0, limit=0.5)
+            if not new and not before:
+                return self._wait_for_change(max(0, end - time.monotonic()), quiet=0.2)
+            last = new
 
     def act(self, steps):
         """Run the steps in order. Stop at the first failure. Return (text, jpeg, ok)."""
@@ -398,6 +417,10 @@ class Desktop:
                 if not handler:
                     raise StepError(f"Unknown step: {kind!r}")
                 self.check()
+                # When the next step waits for a control, that wait is the better check.
+                after = steps[number] if number < len(steps) else {}
+                waits = after.get("do") == "wait" and after.get("name")
+                self.settle_limit = 0.2 if waits else 1.5
                 handler(step)
                 done.append(f"{number}. {kind}: done")
             except (StepError, KeyError, ValueError, TypeError, AttributeError) as error:

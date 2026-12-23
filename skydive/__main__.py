@@ -25,8 +25,9 @@ step, and it returns a new picture and control list, so do not call `look` after
 for the control to appear, so you can name a control that a previous step will open.
 - To go to a web page, use the "open" step with its address. Never use Win+R.
 - Do not add a wait after a step only to be safe: each step already waits until the screen is \
-still. A picture of the result always comes back after the last step, so do not end with a wait. \
-For a page that loads slowly, wait for the `name` of a control that you need next.
+still. A picture of the result always comes back after the last step, so do not end with a \
+timed wait. When a click loads something, wait for the `name` of a control that shows the result, \
+such as Pause after you start a video. "open" already waits until the page is loaded.
 - Prefer keyboard shortcuts. To open an app: key "win", type its name, key "enter".
 - If a step fails, read the reason and change your method. After three failures, tell the user.
 - Use `zoom` when text is too small to read.

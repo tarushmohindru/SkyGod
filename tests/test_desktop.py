@@ -131,13 +131,40 @@ def test_keys_that_leave_a_terminal_need_no_approval(keys, asks):
 def test_open_accepts_only_web_addresses(monkeypatch):
     opened = []
     monkeypatch.setattr("skydive.desktop.webbrowser.open", opened.append)
-    monkeypatch.setattr(Desktop, "_wait_for_change", lambda self, limit, quiet: None)
+    monkeypatch.setattr(Desktop, "_wait_for_page", lambda self, title, before: None)
     desktop = make()
     assert desktop.act([{"do": "open", "url": "youtube.com/feed/history"}])[2]
     for bad in ("file:///C:/Windows/System32/cmd.exe", "ms-settings://x", "C:\\x.exe", "https://"):
         desktop.act([{"do": "open", "url": bad}])
     assert opened[0] == "https://youtube.com/feed/history"
     assert all(u.startswith("https://") for u in opened) and len(opened) <= 2
+
+
+def test_open_waits_until_the_page_has_its_controls(monkeypatch):
+    """The page gets its title at 0.3 s, and its controls from 0.6 s to 1.2 s."""
+    opened = []
+    monkeypatch.setattr("skydive.desktop.webbrowser.open",
+                        lambda url: opened.append(time.monotonic()))
+
+    def age():
+        return time.monotonic() - opened[0] if opened else -1
+
+    def elements():
+        count = min(40, max(0, int((age() - 0.6) * 66)))
+        return [("button", "Old", (0, 0, 9, 9))] + [
+            ("link", f"Video {i}", (0, 0, 9, 9)) for i in range(count)]
+    desktop = Desktop(lambda q: False, elements,
+                      lambda: ("History" if age() > 0.3 else "Terminal", "chrome.exe"))
+    text, _, ok = desktop.act([{"do": "open", "url": "example.com"}])
+    assert ok, text
+    assert 1.2 <= age() < 2.6
+
+
+def test_click_is_short_when_the_next_step_waits(window):
+    desktop = make(window)
+    monotonic = time.monotonic()
+    _, _, ok = desktop.act([{"do": "click", "name": "Save"}, {"do": "wait", "name": "Save"}])
+    assert ok and desktop.step_times[0][1] < 0.5 and time.monotonic() - monotonic < 1.5
 
 
 def test_wait_ends_early_after_a_change(window):

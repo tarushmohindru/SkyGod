@@ -38,6 +38,9 @@ against your plan limits. If you give this app to other people, they must use AP
 A label at the top of the screen shows what Claude does. It becomes green with the total time when
 the task is done, and red when the task stops. Claude does not see this label.
 
+The app keeps the tasks, steps, times and replies in `logs\runs.log`, on this computer only. It does
+not keep pictures there. Typed text is cut to 40 characters.
+
 ## How it works
 
 1. **Look.** Claude gets one picture and a list of controls, with names and positions, from

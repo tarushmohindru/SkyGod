@@ -120,6 +120,8 @@ class Desktop:
         self.answered = 0.0                 # when the last approval box closed
         self.approval_time = 0.0            # seconds spent in approval boxes in this call
         self.step_times = []                # (step, seconds) for this call
+        self.notes = []                     # details for the log file
+        self.next_waits = False             # the next step waits for a named control
         self.target = None                  # where we last put the mouse
         self.settle_limit = 1.5             # the longest time to watch the screen after a step
         self.allowed_shells = set()
@@ -191,6 +193,7 @@ class Desktop:
             if 0 <= x < size[0] and 0 <= y < size[1]:
                 lines.append(f'{kind} "{name[:70]}" [{x}, {y}]')
         lines = list(dict.fromkeys(lines))
+        self.notes.append(f"look: {len(lines)} controls")
         if len(lines) > MAX_ELEMENTS:
             lines = lines[:MAX_ELEMENTS] + [f"({len(lines) - MAX_ELEMENTS} more not listed)"]
         text += f"\nPicture size: {size[0]}x{size[1]}"
@@ -386,7 +389,10 @@ class Desktop:
         self.check()
         title, before = self.front_window()[0], {e[:2] for e in self.elements()}
         webbrowser.open(url)
-        self._wait_for_page(title, before)
+        if self.next_waits:
+            self._wait_for_change(1, quiet=0.1)  # leave the old page; the next step does the rest
+        else:
+            self._wait_for_page(title, before)
 
     def _wait_for_page(self, old_title, before, limit=6):
         """Wait until a new page has its controls: the title is new, and the number of new
@@ -395,6 +401,7 @@ class Desktop:
         while time.monotonic() < end:
             self._sleep(0.25)
             new = len({e[:2] for e in self.elements()} - before)
+            self.notes.append(f"page: {new} new controls")
             # A page that was already open has no new title and no new controls.
             late = time.monotonic() > end - limit + 3.5
             loaded = new > 5 and self.front_window()[0] != old_title
@@ -419,8 +426,8 @@ class Desktop:
                 self.check()
                 # When the next step waits for a control, that wait is the better check.
                 after = steps[number] if number < len(steps) else {}
-                waits = after.get("do") == "wait" and after.get("name")
-                self.settle_limit = 0.2 if waits else 1.5
+                self.next_waits = after.get("do") == "wait" and bool(after.get("name"))
+                self.settle_limit = 0.2 if self.next_waits else 1.5
                 handler(step)
                 done.append(f"{number}. {kind}: done")
             except (StepError, KeyError, ValueError, TypeError, AttributeError) as error:

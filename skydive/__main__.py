@@ -6,6 +6,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions, ClaudeSDKClient,
                               ResultMessage, TextBlock, create_sdk_mcp_server, tool)
@@ -13,6 +14,7 @@ from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions, ClaudeSDKCli
 from .desktop import Desktop, StepError, Stopped, Takeover, windows
 from .status import Status
 
+LOG_FILE = Path(__file__).parents[1] / "logs" / "runs.log"
 STOP_WORDS = re.compile(r"^\W*(stop|cancel|halt|wait|never mind|stop it|stop now)\W*$", re.I)
 
 SYSTEM_PROMPT = """\
@@ -27,7 +29,9 @@ for the control to appear, so you can name a control that a previous step will o
 - Do not add a wait after a step only to be safe: each step already waits until the screen is \
 still. A picture of the result always comes back after the last step, so do not end with a \
 timed wait. When a click loads something, wait for the `name` of a control that shows the result, \
-such as Pause after you start a video. "open" already waits until the page is loaded.
+such as Pause after you start a video.
+- After "open", add a wait for the `name` of a control in the main part of that page, not in its \
+header or menu. If you do not know a name, end the call with "open".
 - Prefer keyboard shortcuts. To open an app: key "win", type its name, key "enter".
 - If a step fails, read the reason and change your method. After three failures, tell the user.
 - Use `zoom` when text is too small to read.
@@ -91,21 +95,38 @@ class App:
         self.idle.set()
         self.mark = time.monotonic()
         self.reply = ""
+        self.task_start = self.mark
+
+    def log(self, text):
+        """Print the text, and keep it in the log file with the time since the task started."""
+        print(text)
+        self.write_log(text.strip())
+
+    def write_log(self, text):
+        try:
+            LOG_FILE.parent.mkdir(exist_ok=True)
+            with LOG_FILE.open("a", encoding="utf-8") as file:
+                file.write(f"{time.monotonic() - self.task_start:6.1f}  {text}\n")
+        except OSError:
+            pass  # a log problem must not stop the task
 
     # ---- tools for Claude ----
     async def on_hands(self, work, *args):
         thinking = time.monotonic() - self.mark
         started = time.monotonic()
         self.desktop.approval_time, self.desktop.step_times = 0.0, []
+        self.desktop.notes.clear()
         try:
             return await self.loop.run_in_executor(self.hands, work, *args)
         finally:
             self.mark = time.monotonic()
             asked = self.desktop.approval_time
+            if self.desktop.notes:
+                self.write_log("; ".join(self.desktop.notes))
             line = f"Claude {thinking:.1f}s, screen {self.mark - started - asked:.1f}s"
             if self.desktop.step_times:
                 line += " (" + ", ".join(f"{k} {s:.1f}" for k, s in self.desktop.step_times) + ")"
-            print(f"  [{line}{f', your approval {asked:.1f}s' if asked else ''}]")
+            self.log(f"  [{line}{f', your approval {asked:.1f}s' if asked else ''}]")
 
     def tools(self):
         def result(text="", jpeg=None, ok=True):
@@ -126,7 +147,7 @@ class App:
 
         def act(args):
             steps = [describe(s) for s in args["steps"]]
-            print("  " + " > ".join(steps))
+            self.log("  " + " > ".join(steps))
             self.status.show("Claude: " + ", ".join(steps))
             return self.desktop.act(args["steps"])
 
@@ -154,14 +175,14 @@ class App:
 
     # ---- the user ----
     def approve(self, question):
-        print(f"  ? {question}")
+        self.log(f"  ? {question}")
         self.status.show("Claude needs your approval")
         if windows:
             return windows.ask_yes_no(question)
         return False
 
     def took_over(self, why):           # called on a listener thread
-        print(f"\n  Stopped, because {why}.")
+        self.log(f"\n  Stopped, because {why}.")
         self.status.show(f"Stopped, because {why}", "stop", 5)
         asyncio.run_coroutine_threadsafe(self.halt(), self.loop)
 
@@ -187,7 +208,7 @@ class App:
         except Exception as error:
             print(f"  Speech input failed: {error}")
             text = ""
-        print(f"  You: {text}" if text else "  No words heard.")
+        self.log(f"  You: {text}" if text else "  No words heard.")
         self.status.show(f"You: {text}" if text else "No words heard", "listen", 3)
         if text:
             asyncio.run_coroutine_threadsafe(self.command(text), self.loop).result()
@@ -210,8 +231,10 @@ class App:
             self.desktop.stop.clear()
         if self.idle.is_set():
             self.desktop.allowed_shells.clear()
-            self.mark = time.monotonic()
+            self.mark = self.task_start = time.monotonic()
             self.reply = ""
+            self.write_log(f"=== {time.strftime('%Y-%m-%d %H:%M:%S')} {self.args.model} "
+                           f"{self.args.effort}: {text}")
             self.status.show("Claude is thinking... Move the mouse or press a key to stop")
         self.idle.clear()
         self.takeover.active = True
@@ -227,12 +250,12 @@ class App:
                 for block in message.content:
                     if isinstance(block, TextBlock) and block.text.strip():
                         self.reply = block.text.strip()
-                        print(f"\nClaude: {self.reply}")
+                        self.log(f"\nClaude: {self.reply}")
                         if self.speaker and not self.desktop.stop.is_set():
                             self.speaker.say(self.reply[:400])
             elif isinstance(message, ResultMessage):
                 if message.is_error and not self.desktop.stop.is_set():
-                    print(f"\nError: {message.result or message.subtype}")
+                    self.log(f"\nError: {message.result or message.subtype}")
                 self.takeover.active = False
                 if not self.desktop.stop.is_set():
                     seconds = message.duration_ms / 1000
@@ -240,8 +263,9 @@ class App:
                                      else f"Done in {seconds:.1f} s. {self.reply}",
                                      "stop" if message.is_error else "done", 8)
                 self.idle.set()
-                print(f"  [task time {message.duration_ms / 1000:.1f}s, "
-                      f"{message.num_turns} turns]\n> ", end="", flush=True)
+                self.log(f"  [task time {message.duration_ms / 1000:.1f}s, "
+                         f"{message.num_turns} turns]")
+                print("> ", end="", flush=True)
 
     # ---- run ----
     async def run(self):

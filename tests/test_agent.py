@@ -84,6 +84,7 @@ def run(monkeypatch, tmp_path):
         if name.startswith(("CLAUDE", "ANTHROPIC")):
             monkeypatch.delenv(name)
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setattr("skydive.__main__.LOG_FILE", tmp_path / "logs" / "runs.log")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
     monkeypatch.setenv("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
 
@@ -120,7 +121,7 @@ def run(monkeypatch, tmp_path):
     return start
 
 
-def test_task_runs_and_pictures_reach_the_model(run):
+def test_task_runs_and_pictures_reach_the_model(run, tmp_path):
     async def scenario(app):
         await app.command("Look at the screen")
         await app.idle.wait()
@@ -135,6 +136,8 @@ def test_task_runs_and_pictures_reach_the_model(run):
     kinds = [c["type"] for c in results(second)[0]["content"]]
     assert kinds[:2] == ["text", "image"]
     assert "looks the same" in json.dumps(results(third)[-1])
+    log = (tmp_path / "logs" / "runs.log").read_text()
+    assert "claude-opus-5-6 low: Look at the screen" in log and "task time" in log
 
 
 def test_stop_ends_a_long_step_and_the_next_task_works(run):

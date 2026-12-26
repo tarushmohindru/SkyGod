@@ -141,31 +141,6 @@ def test_no_text_goes_to_another_window_when_an_app_does_not_come_to_the_front(s
     assert not ok and "another window is in front" in text and not typed
 
 
-def test_no_text_goes_to_a_message_that_an_app_shows_at_its_start(system):
-    desktop, typed = make(system), []
-    desktop.do_type = typed.append
-    desktop.dialog = lambda window: "Cannot find result.txt, OK" if window == 99 else ""
-    steps = [{"do": "app", "name": "calc"}, {"do": "type", "text": "48"}]
-    text, _, ok = desktop.act(steps)
-    assert not ok and "Cannot find result.txt" in text and not typed
-    system.found.pop(0)
-    assert desktop.act(steps[:1])[2]        # nothing follows, and Claude gets the picture
-
-
-@pytest.mark.parametrize("name, text, typed", [
-    ("Notepad", "a note of the user", False), ("notes.txt", "a note of the user", True),
-    ("Notepad", "", True), ("Notepad", None, True)])
-def test_new_text_does_not_go_into_an_old_document(system, name, text, typed):
-    desktop, sent = make(system), []
-    desktop.field_text = lambda: text
-    desktop._paste = sent.append
-    steps = [{"do": "app", "name": name}, {"do": "wait", "seconds": 0.1},
-             {"do": "type", "text": "Milk and bread"}]
-    answer, _, ok = desktop.act(steps)
-    assert ok == typed == bool(sent) and ("already has text" in answer) != typed
-    assert desktop.act(steps[2:])[2]        # Claude saw the document and wants to add to it
-
-
 def test_open_accepts_a_page_of_the_windows_settings(system, monkeypatch):
     opened = []
     monkeypatch.setattr(module.webbrowser, "open", opened.append)
@@ -184,13 +159,6 @@ def test_a_wait_finds_a_name_below_the_visible_part(system):
     started = time.monotonic()
     ok, text = act(desktop, do="wait", names=["OS build", "Version"])
     assert ok and "not on the screen" in text and time.monotonic() - started < 2.5
-
-
-def test_a_full_word_wins_over_a_part_of_a_word():
-    player = [("document", "Music player", (0, 0, 90, 90)), ("tab", "Music player", (0, 95, 9, 99)),
-              ("button", "Play Blue Morning", (20, 20, 30, 30))]
-    assert [e[1] for e in find_named(player, "play")] == ["Play Blue Morning"]
-    assert len(find_named(player, "playe")) == 2
 
 
 def test_a_shell_from_the_start_menu_needs_approval(system):
@@ -528,21 +496,3 @@ def test_text_of_the_largest_document_or_of_a_table(real, monkeypatch):
     assert elements.field_text() is None
     table = Item(50032, "Sheet", Item(50029, "B1", value="1210"), Item(50020, "Ready"))
     assert reader(real, table, monkeypatch).text() == "B1: 1210\nReady"
-
-
-def test_the_words_of_a_message_with_the_focus(real, monkeypatch):
-    def properties(item, parent=None, **values):
-        item.GetCurrentPropertyValue = lambda prop: values.get(
-            {real.WINDOW_HANDLE: "handle", real.CLASS_NAME: "name"}.get(prop))
-        item.parent = parent
-        return item
-    text, button = Item(50020, "Cannot find result.txt"), Item(50000, "OK")
-    window = properties(Item(50032, "Notepad"), handle=99)
-    box = properties(Item(50032, "", text, button), window, name="ContentDialog")
-    properties(button, box)
-    elements = reader(real, window, monkeypatch, field=button)
-    elements.uia = (*elements._start()[:1], None, None)
-    elements.uia[0].ControlViewWalker = SimpleNamespace(GetParentElement=lambda i: i.parent)
-    assert elements.dialog(99) == "Cannot find result.txt, OK"
-    properties(button, window)
-    assert elements.dialog(99) == ""        # the focus is in the window itself

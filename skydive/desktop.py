@@ -83,10 +83,8 @@ def find_named(elements, name):
     if match := re.fullmatch(r'\s*([a-z ]+?)\s*"(.+)"\s*', name):
         elements, name = [e for e in elements if e[0] == match[1]], match[2]
     want = " ".join(name.lower().split())
-    part = [e for e in elements if want in e[1].lower()]
-    exact = [e for e in part if e[1].lower() == want]
-    word = re.compile(rf"(?<!\w){re.escape(want)}(?!\w)")     # "Play", but not "Music player"
-    found = exact or [e for e in part if word.search(e[1].lower())] or part
+    exact = [e for e in elements if e[1].lower() == want]
+    found = exact or [e for e in elements if want in e[1].lower()]
     unique = list({e[2]: e for e in found}.values())
     # A control can contain a control with the same name, such as a list box and its text field.
     return [e for e in unique if not any(
@@ -165,13 +163,10 @@ class Desktop:
         self.field_text = getattr(self.elements, "field_text", lambda: None)
         self.reveal = getattr(self.elements, "reveal", lambda name: False)
         self.is_hidden = getattr(self.elements, "is_hidden", lambda name: False)
-        self.dialog = getattr(self.elements, "dialog", lambda window: "")
         self.paste_in = set(PASTE_APPS)     # and the apps that lost letters before
         self.looked = -9.0                  # when Claude got the last picture
         self.after_step = False             # this call already did a step
         self.next_waits = False             # the next step waits for a named control
-        self.opened = None                  # the app that the steps before opened, by its name
-        self.more_steps = False             # this step is not the last one of the call
         self.target = None                  # where we last put the mouse
         self.settle_limit = 1.5             # the longest time to watch the screen after a step
         self.allowed_shells = set()
@@ -531,13 +526,7 @@ class Desktop:
         self._guard_keys(text=text)
         if windows and windows.caps_lock_on():
             self.keyboard.tap(keyboard.Key.caps_lock)
-        title, process = self.front_window()
-        # Many apps open the last document again. Text for a new one must not go into it.
-        document = title.lower().rpartition(" - ")[0] or title.lower()
-        if (self.opened and self.opened.lower() not in document and process not in SHELLS
-                and (self.field_text() or "").strip()):
-            raise StepError(f'"{title}" already has text in it, so nothing was typed. For new text, '
-                            "first make a new document. To add to this text, do the step again.")
+        process = self.front_window()[1]
         if windows and len(text) > 4 and process in self.paste_in:
             try:
                 return self._paste(text)
@@ -721,12 +710,8 @@ class Desktop:
         in_front = windows.show_window(new[0][0], "front")
         self.settle()
         # The next steps can type, so the text must not go to the window that was in front before.
-        front = windows.front_handle()
-        if not in_front and front in before:
+        if not in_front and windows.front_handle() in before:
             raise StepError(f'"{names[0]}" started, but another window is in front of it')
-        if self.more_steps and (message := self.dialog(new[0][0])):
-            raise StepError(f'"{names[0]}" started and shows a message: "{message}". Answer it '
-                            "first.")
         return f'"{names[0]}" started'
 
     def do_open(self, step):
@@ -785,7 +770,7 @@ class Desktop:
         """Run the steps in order. Stop at the first failure. Return (text, jpeg, ok)."""
         self.monitor = self.monitor or self._front_monitor()
         done, ok = [], True
-        self.approval_time, self.step_times, self.opened = 0.0, [], None
+        self.approval_time, self.step_times = 0.0, []
         for number, step in enumerate(steps, 1):
             kind = step.get("do")
             started, asked = time.monotonic(), self.approval_time
@@ -801,10 +786,7 @@ class Desktop:
                     after.get("name") or after.get("names"))
                 self.settle_limit = 0.2 if self.next_waits else 1.5
                 self.after_step = number > 1
-                self.more_steps = number < len(steps)
                 result = handler(step)
-                if kind != "wait":
-                    self.opened = step["name"] if kind == "app" else None
                 done.append(f"{number}. {kind}: done" + (f". {result}" if result else ""))
             except (StepError, KeyError, ValueError, TypeError, AttributeError) as error:
                 reason = f"missing field {error}" if isinstance(error, KeyError) else error

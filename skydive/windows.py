@@ -33,7 +33,6 @@ CONTROL_TYPES = {
 }
 NAME, CONTROL_TYPE, RECT, ENABLED, OFFSCREEN = 30005, 30003, 30001, 30010, 30022
 VALUE, PASSWORD, HAS_TEXT = 30045, 30019, 30040
-CLASS_NAME, WINDOW_HANDLE, IS_MODAL, IS_DIALOG = 30012, 30020, 30077, 30174
 TEXT_PATTERN, SCROLL_ITEM_PATTERN = 10014, 10017
 TREE_CHILDREN, TREE_DESCENDANTS = 2, 4
 _last_front = None      # the last front window that is not our own
@@ -514,29 +513,6 @@ class Elements:
             TREE_DESCENDANTS, uia.CreateAndCondition(
                 uia.CreatePropertyCondition(OFFSCREEN, True),
                 uia.CreatePropertyConditionEx(NAME, name, 3))))    # 3: any case, a part
-
-    def dialog(self, window):
-        """The words of the message box that has the focus, or "". The window itself is no
-        message box, although some small programs have a dialog as their only window."""
-        return self._call(self._dialog, window, timeout=1) or ""
-
-    def _dialog(self, window):
-        self.uia = self.uia or self._start()
-        uia, cache, _ = self.uia
-        item = uia.GetFocusedElement()
-        for _ in range(12):
-            if not item or item.GetCurrentPropertyValue(WINDOW_HANDLE) == window:
-                return ""
-            if (item.GetCurrentPropertyValue(IS_DIALOG) is True
-                    or item.GetCurrentPropertyValue(IS_MODAL) is True
-                    or item.GetCurrentPropertyValue(CLASS_NAME) in ("#32770", "ContentDialog")):
-                parts = item.FindAllBuildCache(
-                    TREE_DESCENDANTS, uia.CreatePropertyCondition(OFFSCREEN, False), cache)
-                names = (parts.GetElement(i).CachedName for i in range(parts.Length))
-                words = dict.fromkeys(" ".join((name or "").split()) for name in names)
-                return ", ".join(filter(None, words))[:200] or "a message"
-            item = uia.ControlViewWalker.GetParentElement(item)
-        return ""
 
     def field_text(self):
         """The text of the field that has the focus, or None when the app does not give it."""

@@ -42,7 +42,7 @@ A bar opens at the top of the screen.
 You can move the mouse while Claude works. Claude continues, and it puts the pointer back for each
 click.
 
-The bar is small when it waits, and it grows for text, replies and questions. A blue light on its edge
+The bar is small when it waits, and it grows for text, replies and questions. An orange light on its edge
 shows that Claude works. A yellow edge shows that Claude waits for you.
 
 Claude does not see the bar, and its clicks go through the bar. For the same reason, the bar does

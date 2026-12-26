@@ -20,13 +20,13 @@ from .desktop import windows
 WIDE, NARROW, HEIGHT = 400, 168, 40     # the capsule fits its text between these widths
 SHADOW = 22                             # free space around the capsule
 CARD, TEXT, SOFT = "#17181b", "#f3f4f6", "#9b9ea8"
-ICE, AMBER = "#8ecbff", "#ffc56e"
+ORANGE, YELLOW = "#d97757", "#ffd75e"    # Claude works; Claude waits for the user
 MESSAGE_COLOURS = {"info": SOFT, "done": "#d9dbe0", "stop": "#ff9f96", "ask": "#d9dbe0"}
 HINT = "Ask Claude"
 
 STYLE = f"""
 QLineEdit {{ background: transparent; border: none; padding: 0; color: {TEXT};
-             selection-background-color: #3d6f99; placeholder-text-color: {SOFT}; }}
+             selection-background-color: #8f4b36; placeholder-text-color: {SOFT}; }}
 QLineEdit[busy="true"] {{ placeholder-text-color: {TEXT}; }}
 QLabel {{ background: transparent; }}
 QLabel#key {{ color: {SOFT}; background: rgba(255, 255, 255, 18); border-radius: 5px;
@@ -36,7 +36,7 @@ QPushButton {{ border: 1px solid transparent; border-radius: 14px; padding: 0 14
 QPushButton:hover {{ background: rgba(255, 255, 255, 40); }}
 QPushButton#allow {{ background: {TEXT}; color: {CARD}; }}
 QPushButton#allow:hover {{ background: #ffffff; }}
-QPushButton:focus {{ border-color: {ICE}; }}
+QPushButton:focus {{ border-color: {ORANGE}; }}
 QToolTip {{ color: {TEXT}; background: {CARD}; border: 1px solid #34363c; padding: 3px 6px; }}
 """
 
@@ -85,7 +85,7 @@ class RoundButton(QAbstractButton):
             back = QColor("#ffffff" if over else TEXT)
         else:
             back = QColor(255, 255, 255, (24 if self.icon == "stop" else 0) + (22 if over else 0))
-        painter.setPen(QPen(QColor(ICE), 1.5) if self.hasFocus() else Qt.PenStyle.NoPen)
+        painter.setPen(QPen(QColor(ORANGE), 1.5) if self.hasFocus() else Qt.PenStyle.NoPen)
         painter.setBrush(back)
         painter.drawEllipse(QRectF(1, 1, 2 * c - 2, 2 * c - 2))
         ink = QColor({"send": CARD, "close": TEXT if over else SOFT}.get(self.icon, TEXT))
@@ -105,7 +105,7 @@ class RoundButton(QAbstractButton):
             painter.drawLine(QPointF(c - 3.5, c - 3.5), QPointF(c + 3.5, c + 3.5))
             painter.drawLine(QPointF(c + 3.5, c - 3.5), QPointF(c - 3.5, c + 3.5))
         elif self.icon == "wave":
-            painter.setPen(QPen(QColor(ICE), 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            painter.setPen(QPen(QColor(ORANGE), 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
             for i, x in enumerate((-6, -2, 2, 6)):
                 h = 3.8 + 2.4 * math.sin(time.monotonic() * 7 + i * 1.7)
                 painter.drawLine(QPointF(c + x, c - h), QPointF(c + x, c + h))
@@ -420,7 +420,7 @@ class Bar(QWidget):
         if self.kind == "work" and self.light.isActive():
             self.paint_light(painter, edge)
         elif self.kind != "idle":
-            colour = QColor(AMBER if self.kind == "ask" else ICE)
+            colour = QColor(YELLOW if self.kind == "ask" else ORANGE)
             if self.kind == "listen":
                 colour.setAlpha(int(150 + 80 * math.sin(time.monotonic() * 4)))
             painter.setPen(QPen(colour, 1.3))
@@ -433,7 +433,7 @@ class Bar(QWidget):
         for size, strength in ((9, 28), (5, 50), (1.8, 255)):
             glow = QRadialGradient(spot, 110)
             for place, part in ((0, 1), (0.35, 0.55), (1, 0)):
-                colour = QColor(ICE)
+                colour = QColor(ORANGE)
                 colour.setAlpha(int(strength * part))
                 glow.setColorAt(place, colour)
             painter.setPen(QPen(glow, size))

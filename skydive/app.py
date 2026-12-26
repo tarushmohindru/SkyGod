@@ -43,6 +43,10 @@ header or menu. If you do not know a name, end the call with "open".
 - Prefer keyboard shortcuts.
 - If a step fails, read the reason and change your method. After three failures, tell the user.
 - Use `zoom` when text is too small to read.
+- To show the user something on the screen, use `annotate`. It draws on top of the apps. Use it \
+when the user asks where something is or how to do something, or asks you to explain, mark or \
+draw. Then do not do the action for them. Draw few marks with short labels, and do not annotate \
+the steps that you do yourself.
 - With more than one monitor, a picture shows the monitor of the front window, and points are for \
 the last picture. Use `look` with a number to see another monitor.
 
@@ -106,6 +110,28 @@ ACT_SCHEMA = {
     "required": ["steps"],
 }
 
+MARKS_SCHEMA = {
+    "type": "object",
+    "properties": {"marks": {"type": "array", "maxItems": 30, "items": {
+        "type": "object",
+        "properties": {
+            "shape": {"type": "string", "enum": ["box", "circle", "highlight", "arrow", "line",
+                                                 "curve", "text"]},
+            "name": {"type": "string", "description": "the control to mark or to point to, from "
+                     "the control list. More exact than points"},
+            "at": {**POINT, "description": "[x, y] in the last full picture: a corner of the "
+                   "shape, the start of an arrow (optional), or the place of a text"},
+            "to": {**POINT, "description": "the opposite corner, or the head of an arrow"},
+            "points": {"type": "array", "items": POINT,
+                       "description": "line, or curve for a smooth line: all the points"},
+            "text": {"type": "string", "description": "a short label next to the shape"},
+            "color": {"type": "string", "description": "a CSS name or #rrggbb; default: orange"},
+        },
+        "required": ["shape"],
+    }}},
+    "required": ["marks"],
+}
+
 
 def describe(step):
     """A step for the log."""
@@ -159,6 +185,10 @@ class Console:
     def selector(self, model, effort):
         print(f"Model: {models.name(model)}. Effort: {models.EFFORTS[effort]}.")
 
+    def annotate(self, monitor, marks):
+        if marks:
+            raise StepError("The app has no window in this mode, so it cannot draw")
+
     def ask(self, question, stopped):
         return windows.ask_yes_no(question) if windows else False
 
@@ -172,6 +202,7 @@ class App:
         self.desktop = Desktop(self.approve)
         self.desktop.on_step = lambda step: self.working(explain(step))
         self.desktop.clear_way = ui.clear_way
+        self.desktop.show_marks = ui.annotate
         self.takeover = Takeover(self.desktop, self.took_over, args.talk_key, self.talk,
                                  args.type_key)
         self.inputs = asyncio.Queue()
@@ -260,6 +291,15 @@ class App:
             return "Zoomed part. Points for `act` still use the full picture.", \
                 self.desktop.zoom(args["region"])
 
+        def annotate(args):
+            marks = args["marks"]
+            self.log("  draw " + (", ".join(f"{m.get('shape')} {str(m.get('name') or '')[:40]}"
+                                            .strip() for m in marks) or "nothing"))
+            self.working("Drawing on the screen")
+            drawn = self.desktop.annotate(marks)
+            self.takeover.active = False    # the user can already click where a mark points
+            return drawn
+
         async def show_usage(_):
             return result(await self.show_usage())
 
@@ -285,6 +325,12 @@ class App:
                      "type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4,
                      "description": "[left, top, right, bottom] in the full picture"}},
                   "required": ["region"]})(guarded(zoom)),
+            tool("annotate", "Draw on the user's screen, on top of the apps. The marks do not block "
+                 "the user's clicks. They stay until the next `annotate` or `act` call, or until "
+                 "the user scrolls or clears them. Each call replaces all the marks before; an "
+                 "empty list clears them. Returns a picture with the marks: correct them only if "
+                 "one is in the wrong place or covers something important.",
+                 MARKS_SCHEMA)(guarded(annotate)),
             tool("show_usage", "Open a small panel that shows the user how much of the Claude plan "
                  "limits is used, and today's tasks of this app. Not for disk, memory, battery or "
                  "network usage.", {"type": "object", "properties": {}})(show_usage),
@@ -494,7 +540,7 @@ class App:
 
     # ---- run ----
     async def run(self):
-        names = ["look", "act", "read", "zoom", "show_usage", "change_model"]
+        names = ["look", "act", "read", "zoom", "annotate", "show_usage", "change_model"]
         options = ClaudeAgentOptions(
             model=self.args.model,
             effort=self.args.effort,

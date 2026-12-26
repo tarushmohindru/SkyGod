@@ -35,6 +35,8 @@ A bar opens at the top of the screen.
 | Talk | Hold F9 while you speak, or select the microphone and select it again when you finish |
 | Correct Claude during a task | Type or say the correction. Claude waits while you do this |
 | Stop | Select the stop button, say "stop", or click or press a key in another app |
+| Let Claude show you something | Ask, for example "show me where I change the font" or "circle the total". Claude draws on the screen |
+| Clear the marks | Select the eraser in the bar, press F8 and then Esc, or scroll |
 | Allow or refuse a step | Select a button below the question |
 | Change the model or the effort | Type or say "change the model", and select one. Or name it: "change the model to Opus with high effort" |
 | See your usage | Type or say "show my usage". The panel shows the limits of your Claude plan and today's tasks |
@@ -50,6 +52,11 @@ shows that Claude works. A yellow edge shows that Claude waits for you.
 
 Claude does not see the bar, and its clicks go through the bar. For the same reason, the bar does
 not show in your own screenshots.
+
+**Marks.** Claude can draw boxes, circles, highlights, arrows, lines and labels on top of your apps.
+You can click through them. They stay until you clear them or scroll, until Claude draws again, or until
+Claude clicks or types. They hide while a different window is in front. Your screenshots and a shared
+screen show the marks.
 
 Options:
 
@@ -79,6 +86,9 @@ not keep pictures there. Typed text is cut to 40 characters.
 5. **Check the text.** After it types, the app reads the field again when the app permits it. If letters are
    missing, it tells Claude. In Notepad, which loses letters of fast typing, the app pastes the text and
    then puts your clipboard back.
+6. **Draw.** To mark a control, Claude gives its name, and the app finds the exact position. For other
+   things, Claude gives points in the picture. The app puts each label where it covers the least. Claude
+   then gets a picture with the marks, so that it can correct them.
 
 ## Safety
 

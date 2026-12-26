@@ -146,7 +146,7 @@ def test_task_runs_and_pictures_reach_the_model(run, tmp_path):
     first, second, third = model.requests
     # Claude Code can add a placeholder that the model cannot call.
     assert sorted(t["name"] for t in first["tools"] if not t.get("defer_loading")) == [
-        "mcp__desktop__act", "mcp__desktop__change_model", "mcp__desktop__look",
+        "mcp__desktop__act", "mcp__desktop__annotate", "mcp__desktop__change_model", "mcp__desktop__look",
         "mcp__desktop__read", "mcp__desktop__show_usage", "mcp__desktop__zoom"]
     # The task itself brings the first picture, after the words of the user.
     task = [c for c in asked(first) if "system-reminder" not in str(c)]
@@ -261,3 +261,14 @@ def test_stop_before_claude_gets_the_task(run):
     model = run([say("Done.")], scenario)
     assert len(model.requests) == 1
     assert "Do another task" in json.dumps(asked(model.requests[0]))
+
+
+def test_without_a_window_claude_hears_that_it_cannot_draw(run):
+    async def scenario(app):
+        await app.command("Circle the clock")
+        await app.idle.wait()
+
+    model = run([call("annotate", marks=[{"shape": "circle", "at": [5, 5], "to": [50, 50]}]),
+                 say("I cannot draw here.")], scenario)
+    answer = results(model.requests[1])[-1]
+    assert answer["is_error"] and "cannot draw" in json.dumps(answer)

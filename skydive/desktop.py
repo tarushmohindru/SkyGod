@@ -153,6 +153,7 @@ class Desktop:
         self.holds_lock = threading.Lock()
         self.on_step = lambda step: None    # called before each step
         self.clear_way = nullcontext        # lets our clicks go through our own window
+        self.show_marks = lambda monitor, marks: None   # draws for the user; [] clears
         self.asking = False                 # an approval box is open
         self.answered = 0.0                 # when the last approval box closed
         self.approval_time = 0.0            # seconds spent in approval boxes in this call
@@ -239,6 +240,11 @@ class Desktop:
         image.save(data, "JPEG", quality=80)
         return base64.b64encode(data.getvalue()).decode()
 
+    def _view(self, image):
+        """The size and the data of the picture that Claude sees."""
+        size = (round(image.width / self.scale), round(image.height / self.scale))
+        return size, self._jpeg(image.resize(size, Image.LANCZOS) if size != image.size else image)
+
     def controls(self, patient=False):
         """The control list. Some apps, such as those based on Chrome, make their list only
         after the first request, so `patient` asks one more time when it is empty."""
@@ -281,8 +287,7 @@ class Desktop:
             text += ("\nThis window runs as administrator, so Windows ignores your clicks and keys "
                      "in it. Use the app step to go to another window, or ask the user to use or "
                      "close this window.")
-        size = (round(image.width / self.scale), round(image.height / self.scale))
-        jpeg = self._jpeg(image.resize(size, Image.LANCZOS) if size != image.size else image)
+        size, jpeg = self._view(image)
         lines = {}                          # a dict keeps the order and removes the copies
         for kind, name, (x0, y0, x1, y1) in self.controls(patient=True):
             x, y = self._to_view((x0 + x1) / 2, (y0 + y1) / 2)
@@ -359,6 +364,49 @@ class Desktop:
         part = part.resize((max(1, round(part.width * grow)), max(1, round(part.height * grow))),
                            Image.LANCZOS)
         return self._jpeg(part)
+
+    # ---- marks for the user ----
+    def annotate(self, marks):
+        """Draw on the screen for the user, in place of the marks before. Return a picture."""
+        self.check()
+        self.monitor = self.monitor or self._front_monitor()
+        ready = []
+        for number, mark in enumerate(marks, 1):
+            try:
+                ready.append(self._mark(mark))
+            except (StepError, KeyError, ValueError, TypeError, IndexError) as error:
+                reason = f"missing field {error}" if isinstance(error, KeyError) else error
+                raise StepError(f"Mark {number}: {reason}. Nothing was drawn.") from error
+        self.show_marks(self.monitor, ready)
+        self._sleep(0.45)                   # the drawing appears in a short motion
+        image = self.grab()
+        self.shown, self.looked = self._small(image), time.monotonic()
+        if not marks:
+            return "The marks are gone.", None
+        return "The user sees these marks.", self._view(image)[1]
+
+    def _mark(self, mark):
+        """A mark with its place in real pixels."""
+        shape = mark["shape"]
+        ready = {"shape": shape, "text": mark.get("text"), "color": mark.get("color")}
+        if shape in ("line", "curve"):
+            if len(mark["points"]) < 2:
+                raise StepError("a line needs two or more points")
+            return {**ready, "points": [self._to_screen(p) for p in mark["points"]]}
+        if shape == "text" and not mark.get("text"):
+            raise StepError("missing field 'text'")
+        if mark.get("name"):
+            _, _, box = self._find({**mark, "timeout": 1}, reveal=False)
+            if self.monitors()[self._monitor_of(box)] != self.monitor:
+                raise StepError(f'"{mark["name"]}" is not on the monitor of the last picture')
+            start = self._to_screen(mark["at"]) if shape == "arrow" and mark.get("at") else None
+            return {**ready, "box": box, "around": True, "start": start}
+        if shape == "arrow":
+            return {**ready, "box": self._to_screen(mark["to"]) * 2,
+                    "start": self._to_screen(mark["at"]) if mark.get("at") else None}
+        (x0, y0), (x1, y1) = (self._to_screen(p) for p in (
+            mark["at"], mark["at"] if shape == "text" else mark["to"]))
+        return {**ready, "box": (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))}
 
     # ---- safety ----
     def hold(self, reason):
@@ -443,35 +491,39 @@ class Desktop:
             self.mouse.position = (x, y)
             self.mouse.click(button, count)
 
+    def _find(self, step, reveal=True):
+        """The control that the step names, as (kind, name, box). Waits for it to appear."""
+        end = time.monotonic() + float(step.get("timeout", 3))
+        hidden_until = time.monotonic() + 0.4
+        while True:
+            end += self.check()             # a pause does not use up the time
+            found = find_named(self.elements(step.get("in")), step["name"])
+            if found or time.monotonic() > end:
+                break
+            if hidden_until and time.monotonic() > hidden_until and not step.get("in"):
+                hidden_until = None
+                # It can be a text and not a control, or in the page but not on the screen.
+                want = " ".join(step["name"].lower().split())
+                texts = [e for e in self.elements("text") if e[1].lower() == want]
+                if found := find_named(texts, step["name"]):
+                    break
+                if reveal and self.reveal(step["name"]):
+                    self.settle()
+                    continue
+            self._sleep(0.1)
+        if not found:
+            raise StepError(f'No control named "{step["name"]}". Use "at" with a point.')
+        if len(found) > 1:
+            options = ", ".join(
+                f'{k} "{n[:50]}" [{", ".join(map(str, self._to_view((b[0] + b[2]) / 2, (b[1] + b[3]) / 2)))}]'
+                for k, n, b in found[:8])
+            raise StepError(f'"{step["name"]}" matches more than one control: {options}')
+        return found[0]
+
     def _locate(self, step):
         """Return screen x, y and the control name (None when only a point was given)."""
         if step.get("name"):
-            end = time.monotonic() + float(step.get("timeout", 3))
-            hidden_until = time.monotonic() + 0.4
-            while True:
-                end += self.check()         # a pause does not use up the time
-                found = find_named(self.elements(step.get("in")), step["name"])
-                if found or time.monotonic() > end:
-                    break
-                if hidden_until and time.monotonic() > hidden_until and not step.get("in"):
-                    hidden_until = None
-                    # It can be a text and not a control, or in the page but not on the screen.
-                    want = " ".join(step["name"].lower().split())
-                    texts = [e for e in self.elements("text") if e[1].lower() == want]
-                    if found := find_named(texts, step["name"]):
-                        break
-                    if self.reveal(step["name"]):
-                        self.settle()
-                        continue
-                self._sleep(0.1)
-            if not found:
-                raise StepError(f'No control named "{step["name"]}". Use "at" with a point.')
-            if len(found) > 1:
-                options = ", ".join(
-                    f'{k} "{n[:50]}" [{", ".join(map(str, self._to_view((b[0] + b[2]) / 2, (b[1] + b[3]) / 2)))}]'
-                    for k, n, b in found[:8])
-                raise StepError(f'"{step["name"]}" matches more than one control: {options}')
-            _, name, (x0, y0, x1, y1) = found[0]
+            _, name, (x0, y0, x1, y1) = self._find(step)
             return (x0 + x1) // 2, (y0 + y1) // 2, name
         if step.get("at"):
             return (*self._to_screen(step["at"]), None)
@@ -769,6 +821,7 @@ class Desktop:
     def act(self, steps):
         """Run the steps in order. Stop at the first failure. Return (text, jpeg, ok)."""
         self.monitor = self.monitor or self._front_monitor()
+        self.show_marks(self.monitor, [])   # the steps can move what the marks point to
         done, ok = [], True
         self.approval_time, self.step_times = 0.0, []
         for number, step in enumerate(steps, 1):
@@ -820,7 +873,7 @@ class Takeover:
         self.talking = False
         self.active = False       # True while Claude works
         self.listeners = [
-            mouse.Listener(on_click=self._clicked),
+            mouse.Listener(on_click=self._clicked, on_scroll=self._scrolled),
             keyboard.Listener(on_press=self._pressed, on_release=self._released),
         ]
 
@@ -841,6 +894,9 @@ class Takeover:
     def _clicked(self, x, y, button, pressed, injected=False):
         if pressed and not injected and not self.is_ours(x, y):
             self._take("you clicked")
+
+    def _scrolled(self, x, y, dx, dy):
+        self.desktop.show_marks(None, [])   # the marks would point to the wrong place
 
     def _pressed(self, key, injected=False):
         if injected or key == self.type_key:

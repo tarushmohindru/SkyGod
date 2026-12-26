@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (QAbstractButton, QApplication, QHBoxLayout, QLabe
 
 from .app import App
 from .desktop import windows
+from .marks import Marks
 from .selector import SelectorPanel
 from .style import CARD, ORANGE, SOFT, TEXT, YELLOW, animations_on, font, label
 
@@ -43,10 +44,10 @@ QToolTip {{ color: {TEXT}; background: {CARD}; border: 1px solid #34363c; paddin
 
 
 class RoundButton(QAbstractButton):
-    """A round button with a drawn icon: mic, wave, send, stop or close."""
+    """A round button with a drawn icon: mic, wave, send, stop, clear or close."""
 
     LABELS = {"mic": "Talk", "wave": "Finish talking", "send": "Send", "stop": "Stop Claude",
-              "close": "Close the app"}
+              "clear": "Clear the marks", "close": "Close the app"}
 
     def __init__(self, icon, clicked, size=28):
         super().__init__()
@@ -80,7 +81,8 @@ class RoundButton(QAbstractButton):
         painter.setPen(QPen(QColor(ORANGE), 1.5) if self.hasFocus() else Qt.PenStyle.NoPen)
         painter.setBrush(back)
         painter.drawEllipse(QRectF(1, 1, 2 * c - 2, 2 * c - 2))
-        ink = QColor({"send": CARD, "close": TEXT if over else SOFT}.get(self.icon, TEXT))
+        ink = QColor({"send": CARD, "close": TEXT if over else SOFT,
+                      "clear": TEXT if over else SOFT}.get(self.icon, TEXT))
         if not self.isEnabled():
             ink.setAlpha(70)
         painter.setPen(QPen(ink, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
@@ -96,6 +98,12 @@ class RoundButton(QAbstractButton):
         elif self.icon == "close":
             painter.drawLine(QPointF(c - 3.5, c - 3.5), QPointF(c + 3.5, c + 3.5))
             painter.drawLine(QPointF(c + 3.5, c - 3.5), QPointF(c - 3.5, c + 3.5))
+        elif self.icon == "clear":          # an eraser
+            painter.drawLine(QPointF(c - 1, c + 5.5), QPointF(c + 6, c + 5.5))
+            painter.translate(c, c)
+            painter.rotate(-45)
+            painter.drawRoundedRect(QRectF(-6, -3.5, 11, 6.5), 1.5, 1.5)
+            painter.drawLine(QPointF(-1.5, -3.5), QPointF(-1.5, 3))
         elif self.icon == "wave":
             painter.setPen(QPen(QColor(ORANGE), 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
             for i, x in enumerate((-6, -2, 2, 6)):
@@ -169,6 +177,7 @@ class Signals(QObject):
     question = Signal(str)
     usage = Signal(object)
     selector = Signal(str, str)
+    marks = Signal(object, object)
     answered = Signal()
     typing = Signal()
     finished = Signal()
@@ -196,6 +205,8 @@ class Bar(QWidget):
         self.key = QLabel(type_key, objectName="key", font=font(11, QFont.Weight.Medium))
         self.main = RoundButton("mic", self.main_clicked)
         self.close_button = RoundButton("close", self.quit, 24)
+        self.clear_button = RoundButton("clear", self.clear_marks, 24)
+        self.marks = self.marked = None     # what Claude drew, and the window it belongs to
         self.panel = QLabel(font=font(13), wordWrap=True)
         self.panel.setTextFormat(Qt.TextFormat.PlainText)
         self.panel.setFixedWidth(WIDE - 36)
@@ -210,7 +221,7 @@ class Bar(QWidget):
         row = QHBoxLayout()
         row.setContentsMargins(16, 0, 6, 0)      # the field adds 2 of its own
         row.setSpacing(6)
-        for widget in (self.field, self.key, self.close_button, self.main):
+        for widget in (self.field, self.key, self.clear_button, self.close_button, self.main):
             row.addWidget(widget)
         row.setAlignment(self.key, Qt.AlignmentFlag.AlignVCenter)
         self.buttons = QWidget()
@@ -238,6 +249,7 @@ class Bar(QWidget):
         self.panel_row.hide()
         self.buttons.hide()
         self.close_button.hide()
+        self.clear_button.hide()
 
         self.size_now = self.size_wanted = QSizeF(NARROW, HEIGHT)
         self.motion = QVariantAnimation(self, duration=220)
@@ -255,6 +267,7 @@ class Bar(QWidget):
         self.signals.question.connect(self.set_question)
         self.signals.usage.connect(self.set_usage)
         self.signals.selector.connect(self.set_selector)
+        self.signals.marks.connect(self.set_marks)
         self.signals.answered.connect(self.end_question)
         self.signals.typing.connect(self.start_typing)
         self.status, self.text, self.widest = "", "", 0
@@ -281,6 +294,10 @@ class Bar(QWidget):
     def selector(self, model, effort):
         """Open the model selector. When it is open, move it to this choice."""
         self.signals.selector.emit(model, effort)
+
+    def annotate(self, monitor, marks):
+        """Draw these marks in place of the marks before."""
+        self.signals.marks.emit(monitor, marks)
 
     def ask(self, question, stopped):
         """Wait for the user's answer. Claude's own clicks cannot answer: its hands wait here."""
@@ -355,6 +372,27 @@ class Bar(QWidget):
         panel.changed.connect(self.model_changed)
         self.open_extra(panel, "Model")
 
+    def set_marks(self, monitor, marks):
+        if not marks and not self.marks:
+            return
+        if self.marks:
+            self.marks.close()
+            self.marks.deleteLater()
+            self.marks = None
+        if marks:
+            if windows:
+                self.remember_window()
+            self.marked = self.previous
+            # The bar soon opens for Claude's reply, so keep the labels out of that space.
+            bar = QRectF(self.x() + SHADOW, self.y() + SHADOW, WIDE, 2.5 * HEIGHT)
+            self.marks = Marks(monitor, marks, avoid=[bar])
+            self.marks.show()
+            self.raise_()                   # a question must stay on top of the marks
+        self.refresh()
+
+    def clear_marks(self):
+        self.set_marks(None, [])
+
     def model_changed(self, text):
         if self.kind == "idle":
             self.status = text
@@ -427,6 +465,7 @@ class Bar(QWidget):
         focus, idle = self.isActiveWindow(), self.kind == "idle"
         near = focus or self.underMouse()
         self.close_button.setVisible(near)
+        self.clear_button.setVisible(bool(self.marks))
         self.key.setVisible(idle and not near and not self.is_open)
         text = self.status or (f"{HINT} to do something" if focus else HINT)
         if self.kind == "work" and focus:
@@ -440,10 +479,10 @@ class Bar(QWidget):
     def fit(self):
         """Give the capsule the size of its content."""
         metrics = QFontMetrics(self.field.font())
-        others = 18 + 6 + sum(w.sizeHint().width() if w is self.key else w.width()
-                              for w in (self.key, self.close_button, self.main)
-                              if not w.isHidden())
-        others += 6 * sum(not w.isHidden() for w in (self.key, self.close_button, self.main))
+        shown = [w for w in (self.key, self.clear_button, self.close_button, self.main)
+                 if not w.isHidden()]
+        others = 18 + 6 + 6 * len(shown) + sum(
+            w.sizeHint().width() if w is self.key else w.width() for w in shown)
         width = others + metrics.horizontalAdvance(self.text) + 14
         if self.isActiveWindow() or self.field.text() or self.is_open:
             width = WIDE
@@ -611,6 +650,7 @@ class Bar(QWidget):
             self.field.clear()
             self.give_back_focus()
             self.hide_panel.start(0)        # Esc also closes a reply or the usage
+            self.clear_marks()
         else:
             super().keyPressEvent(event)
 
@@ -629,6 +669,8 @@ class Bar(QWidget):
 
     def remember_window(self):
         self.previous = windows.other_front_window() or self.previous
+        if self.marks:                      # marks make no sense on top of a different window
+            self.marks.setVisible(self.previous == self.marked)
 
     def give_back_focus(self):
         if windows and self.isActiveWindow():

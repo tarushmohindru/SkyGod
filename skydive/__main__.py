@@ -4,6 +4,7 @@ import asyncio
 import threading
 import time
 
+from . import models
 from .app import App, Console
 from .desktop import Desktop
 
@@ -35,9 +36,8 @@ async def run_in_terminal(args):
 def main():
     parser = argparse.ArgumentParser(prog="skydive", description=__doc__)
     parser.add_argument("task", nargs="?", help="do one task, then close")
-    parser.add_argument("--model", default="claude-sonnet-5-6")
-    parser.add_argument("--effort", default="low",
-                        choices=["low", "medium", "high", "xhigh", "max"])
+    parser.add_argument("--model", help="default: the last choice in the selector")
+    parser.add_argument("--effort", choices=list(models.EFFORTS))
     parser.add_argument("--talk-key", default="f9", help="the key to hold while you speak")
     parser.add_argument("--type-key", default="f8",
                         help="the key that opens the text field from any app")
@@ -49,6 +49,8 @@ def main():
     parser.add_argument("--quiet", action="store_true", help=argparse.SUPPRESS)  # has no effect
     parser.add_argument("--check", action="store_true", help="test this computer, then close")
     args = parser.parse_args()
+    model, effort = models.load()
+    args.model, args.effort = args.model or model, args.effort or effort
     if args.check:
         return self_check(args)
 

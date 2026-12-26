@@ -8,12 +8,13 @@ os.environ["QT_QPA_PLATFORM"] = "offscreen"
 import pytest
 
 pytest.importorskip("PySide6")
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QFont, QFontInfo
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
-from skydive.window import HINT, WIDE, Bar, font
+from skydive.style import font
+from skydive.window import HINT, WIDE, Bar
 
 
 class FakeApp:
@@ -134,7 +135,7 @@ def test_each_state_can_be_drawn(bar, kind, capfd):
     assert empty == 0 and "Error" not in capfd.readouterr().err
 
 
-def test_usage_panel(bar):
+def test_extra(bar):
     QTest.qWait(300)
     small = bar.height()
     data = {"limits": [("5-hour limit", 23, "resets in 2 h"), ("Weekly limit", 95, "")],
@@ -146,7 +147,7 @@ def test_usage_panel(bar):
     assert bar.field.placeholderText() == "Usage"
     bar.message("A short reply.", "done", 5)            # Claude's reply goes below the numbers
     QTest.qWait(300)
-    assert bar.usage_panel.geometry().bottom() < bar.panel_row.geometry().top()
+    assert bar.extra.geometry().bottom() < bar.panel_row.geometry().top()
     bar.start_typing()
     QTest.keyClick(bar.field, Qt.Key.Key_Escape)
     QTest.qWait(500)
@@ -157,3 +158,29 @@ def test_our_own_font_is_used(bar):
     for weight in (QFont.Weight.Normal, QFont.Weight.Medium, QFont.Weight.DemiBold):
         assert QFontInfo(font(14, weight)).family().startswith("Geist")
     assert QFontInfo(bar.field.font()).family() == QFontInfo(bar.panel.font()).family() == "Geist"
+
+
+def test_selector_shows_the_old_choice_and_then_moves(bar):
+    bar.isActiveWindow = lambda: False
+    bar.selector("claude-sonnet-5-6", "low")
+    bar.selector("claude-opus-5-6", "high")             # the request named the new choice
+    QTest.qWait(200)
+    row = bar.extra.models
+    assert row.place == 1 and bar.field.placeholderText() == "Model"
+    QTest.qWait(550)
+    assert 1 < row.place < 2
+    QTest.qWait(600)
+    assert row.place == 2 and bar.extra.efforts.place == 2
+    assert bar.field.placeholderText() == "Now with Opus 5.6" and bar.flash
+    assert not commands(bar)                            # only a click is a new choice
+
+
+def test_clicks_in_the_selector(bar):
+    bar.selector("claude-sonnet-5-6", "low")
+    QApplication.processEvents()
+    row, effort = bar.extra.models, bar.extra.efforts
+    QTest.mouseClick(row, Qt.MouseButton.LeftButton, pos=QPoint(10, 10))
+    QTest.mouseClick(effort, Qt.MouseButton.LeftButton, pos=QPoint(effort.width() - 5, 10))
+    QTest.keyClick(effort, Qt.Key.Key_Left)
+    assert commands(bar) == [("pick", "claude-haiku-5-5", ""), ("pick", "", "max"),
+                             ("pick", "", "xhigh")]

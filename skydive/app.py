@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions, ClaudeSDKClient,
                               ResultMessage, TextBlock, create_sdk_mcp_server, tool)
 
-from . import usage
+from . import models, usage
 from .desktop import Desktop, StepError, Stopped, Takeover, windows
 
 LOG_FILE = Path(__file__).parents[1] / "logs" / "runs.log"
@@ -36,6 +36,8 @@ header or menu. If you do not know a name, end the call with "open".
 - Prefer keyboard shortcuts. To open an app: key "win", type its name, key "enter".
 - If a step fails, read the reason and change your method. After three failures, tell the user.
 - Use `zoom` when text is too small to read.
+- When the user asks to change your model or effort, call `change_model` and do not look at the \
+screen. Give no model and no effort to only open the selector.
 - When the user asks about your own usage, limits or quota, call `show_usage` and do not look at \
 the screen. It opens a panel with the numbers, so do not repeat them all.
 
@@ -116,6 +118,9 @@ class Console:
     def usage(self, data):
         print(usage.as_text(data))
 
+    def selector(self, model, effort):
+        print(f"Model: {models.name(model)}. Effort: {models.EFFORTS[effort]}.")
+
     def ask(self, question, stopped):
         return windows.ask_yes_no(question) if windows else False
 
@@ -137,6 +142,7 @@ class App:
         self.client = None
         self.idle = asyncio.Event()
         self.idle.set()
+        self.choosing, self.picks = asyncio.Lock(), 0     # changes of the model or the effort
         self.mark = time.monotonic()
         self.reply = ""
         self.task_start = self.mark
@@ -213,6 +219,10 @@ class App:
         async def show_usage(_):
             return result(await self.show_usage())
 
+        async def change_model(args):
+            text, ok = await self.choose(args.get("model"), args.get("effort"))
+            return result(text, ok=ok)
+
         return [
             tool("look", "Get a picture of the screen and the list of controls.",
                  {"type": "object", "properties": {}})(guarded(look)),
@@ -226,7 +236,41 @@ class App:
             tool("show_usage", "Open a small panel that shows the user how much of the Claude plan "
                  "limits is used, and today's tasks of this app. Not for disk, memory, battery or "
                  "network usage.", {"type": "object", "properties": {}})(show_usage),
+            tool("change_model", "Open the selector for your own model and effort, and change them "
+                 "when given. Returns the current choice. Only when the user asks for it.",
+                 {"type": "object", "properties": {
+                     "model": {"type": "string", "enum": list(models.MODELS)},
+                     "effort": {"type": "string", "enum": list(models.EFFORTS)}}})(change_model),
         ]
+
+    async def choose(self, model=None, effort=None, pick=0):
+        """Open the selector, and change the model or the effort. Return (text, ok).
+        `pick` is the number of the user's click, when the selector already shows the choice."""
+        args, problem = self.args, ""
+        async with self.choosing:
+            if not pick:
+                self.ui.selector(args.model, args.effort)
+            try:
+                if model and model != args.model:
+                    await self.client.set_model(model)
+                    args.model = model
+                if effort and effort != args.effort:
+                    # The Python SDK has no method for this yet; the TypeScript SDK has one.
+                    await self.client._query._send_control_request(
+                        {"subtype": "apply_flag_settings", "settings": {"effortLevel": effort}},
+                        timeout=15)
+                    args.effort = effort
+            except Exception as error:
+                problem = f"The change did not work: {error}"
+                self.ui.message(problem, "stop", 10)
+            if model or effort:
+                models.save(args.model, args.effort)
+                if pick == self.picks or not pick:      # a later click has its own answer
+                    self.ui.selector(args.model, args.effort)
+        text = f"{problem} Model: {models.name(args.model)}. " \
+               f"Effort: {models.EFFORTS[args.effort]}.".strip()
+        self.log(f"  {text}")
+        return text, not problem
 
     async def show_usage(self):
         """Open the usage panel and return its text."""
@@ -263,6 +307,12 @@ class App:
     def submit(self, text):
         """A task or a correction. None closes the app."""
         self.loop.call_soon_threadsafe(self.inputs.put_nowait, text)
+
+    def pick(self, model, effort):
+        """The user's choice in the selector."""
+        self.picks += 1
+        asyncio.run_coroutine_threadsafe(
+            self.choose(model or None, effort or None, self.picks), self.loop)
 
     def stop_now(self):
         if self.idle.is_set():
@@ -318,6 +368,9 @@ class App:
         if usage.is_question(text):       # no need for Claude, and also possible during a task
             await self.show_usage()
             return
+        if wanted := models.request(text):
+            await self.choose(*wanted)
+            return
         if self.desktop.stop.is_set():
             await self.idle.wait()        # let the interrupted task end first
             self.desktop.stop.clear()
@@ -361,7 +414,7 @@ class App:
 
     # ---- run ----
     async def run(self):
-        names = ["look", "act", "zoom", "show_usage"]
+        names = ["look", "act", "zoom", "show_usage", "change_model"]
         options = ClaudeAgentOptions(
             model=self.args.model,
             effort=self.args.effort,

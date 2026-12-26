@@ -6,23 +6,22 @@ import sys
 import threading
 import time
 from contextlib import contextmanager
-from functools import lru_cache
-from pathlib import Path
 
 from PySide6.QtCore import (QEasingCurve, QObject, QPointF, QRectF, QSizeF, Qt, QTimer,
                             QVariantAnimation, Signal)
-from PySide6.QtGui import (QColor, QFont, QFontDatabase, QFontMetrics, QLinearGradient, QPainter,
+from PySide6.QtGui import (QColor, QFont, QFontMetrics, QLinearGradient, QPainter,
                            QPainterPath, QPen, QRadialGradient)
 from PySide6.QtWidgets import (QAbstractButton, QApplication, QHBoxLayout, QLabel, QLineEdit,
                                QPushButton, QVBoxLayout, QWidget)
 
 from .app import App
 from .desktop import windows
+from .selector import SelectorPanel
+from .style import CARD, ORANGE, SOFT, TEXT, YELLOW, animations_on, font, label
 
 WIDE, NARROW, HEIGHT = 400, 168, 40     # the capsule fits its text between these widths
+FLASH = 0.9                              # seconds of light after a model change
 SHADOW = 22                             # free space around the capsule
-CARD, TEXT, SOFT = "#17181b", "#f3f4f6", "#9b9ea8"
-ORANGE, YELLOW = "#d97757", "#ffd75e"    # Claude works; Claude waits for the user
 MESSAGE_COLOURS = {"info": SOFT, "done": "#d9dbe0", "stop": "#ff9f96", "ask": "#d9dbe0"}
 HINT = "Ask Claude"
 
@@ -41,26 +40,6 @@ QPushButton#allow:hover {{ background: #ffffff; }}
 QPushButton:focus {{ border-color: {ORANGE}; }}
 QToolTip {{ color: {TEXT}; background: {CARD}; border: 1px solid #34363c; padding: 3px 6px; }}
 """
-
-
-@lru_cache
-def load_fonts():
-    """Load Geist, which comes with the app, so that the bar looks the same on each computer."""
-    for file in (Path(__file__).parent / "fonts").glob("*.ttf"):
-        QFontDatabase.addApplicationFont(str(file))
-
-
-def font(pixels, weight=QFont.Weight.Normal):
-    load_fonts()
-    result = QFont()
-    result.setFamilies(["Geist", "Segoe UI Variable Text", "Segoe UI"])
-    result.setPixelSize(pixels)
-    result.setWeight(weight)
-    sharp = QApplication.primaryScreen().devicePixelRatio() >= 1.5
-    # On a screen with few pixels, fit the letters to the pixel lines, or they look blurred.
-    result.setHintingPreference(QFont.HintingPreference.PreferNoHinting if sharp
-                                else QFont.HintingPreference.PreferVerticalHinting)
-    return result
 
 
 class RoundButton(QAbstractButton):
@@ -161,10 +140,10 @@ class UsagePanel(QWidget):
         for name, percent, when in data["limits"]:
             line = QHBoxLayout()
             line.setSpacing(8)
-            line.addWidget(self.label(name, 13, TEXT))
-            line.addWidget(self.label(when, 12, SOFT))
+            line.addWidget(label(name, 13, TEXT))
+            line.addWidget(label(when, 12, SOFT))
             line.addStretch()
-            line.addWidget(self.label(f"{percent}% used", 13, TEXT))
+            line.addWidget(label(f"{percent}% used", 13, TEXT))
             row = QVBoxLayout()
             row.setSpacing(6)
             row.addLayout(line)
@@ -173,20 +152,13 @@ class UsagePanel(QWidget):
         notes = QVBoxLayout()
         notes.setSpacing(4)
         for note in data["notes"]:
-            text = self.label(note, 12, SOFT)
+            text = label(note, 12, SOFT)
             text.setWordWrap(True)
             text.setFixedWidth(WIDE - 36)
             text.setFixedHeight(text.heightForWidth(WIDE - 36))
             notes.addWidget(text)
         layout.addLayout(notes)
         self.setFixedHeight(layout.sizeHint().height())
-
-    @staticmethod
-    def label(text, pixels, colour):
-        label = QLabel(text, font=font(pixels))
-        label.setTextFormat(Qt.TextFormat.PlainText)
-        label.setStyleSheet(f"color: {colour}")
-        return label
 
 
 class Signals(QObject):
@@ -196,6 +168,7 @@ class Signals(QObject):
     voice = Signal(str)
     question = Signal(str)
     usage = Signal(object)
+    selector = Signal(str, str)
     answered = Signal()
     typing = Signal()
     finished = Signal()
@@ -258,7 +231,7 @@ class Bar(QWidget):
         first.setLayout(row)
         first.setFixedHeight(HEIGHT)
         layout.addWidget(first)
-        self.usage_panel = None             # made when the user asks for it
+        self.extra = None                   # the usage or the model selector, when open
         layout.addWidget(self.panel_row)
         layout.addWidget(self.buttons)
         layout.addStretch()
@@ -281,9 +254,11 @@ class Bar(QWidget):
         self.signals.voice.connect(self.set_voice)
         self.signals.question.connect(self.set_question)
         self.signals.usage.connect(self.set_usage)
+        self.signals.selector.connect(self.set_selector)
         self.signals.answered.connect(self.end_question)
         self.signals.typing.connect(self.start_typing)
         self.status, self.text, self.widest = "", "", 0
+        self.flash = self.opened = 0        # when a model change was shown, when a panel opened
         self.refresh()
         if one_task:                        # do not take the focus from the user's app
             self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
@@ -302,6 +277,10 @@ class Bar(QWidget):
 
     def usage(self, data):
         self.signals.usage.emit(data)
+
+    def selector(self, model, effort):
+        """Open the model selector. When it is open, move it to this choice."""
+        self.signals.selector.emit(model, effort)
 
     def ask(self, question, stopped):
         """Wait for the user's answer. Claude's own clicks cannot answer: its hands wait here."""
@@ -331,14 +310,16 @@ class Bar(QWidget):
     def set_state(self, kind, text):
         started = kind == "work" and self.kind == "idle"
         self.kind, self.status = kind, text
-        moving = kind == "listen" or (kind == "work" and (not windows or windows.animations_on()))
-        (self.light.start if moving else self.light.stop)()
+        (self.light.start if self.is_moving() else self.light.stop)()
         if started:
             self.widest = 0
             self.clear_panel()
         if started and not self.field.text():
             self.give_back_focus()          # Claude's keys must go to the app, not to the bar
         self.refresh()
+
+    def is_moving(self):
+        return self.kind == "listen" or (self.kind == "work" and animations_on())
 
     def set_voice(self, state):
         self.voice_state = state
@@ -359,27 +340,51 @@ class Bar(QWidget):
         self.refresh()
 
     def set_usage(self, data):
+        self.open_extra(UsagePanel(data), "Usage")
+
+    def set_selector(self, model, effort):
+        panel = self.extra
+        if isinstance(panel, SelectorPanel):
+            # Let the user see the old choice first, or they would miss the change.
+            wait = max(0, 420 - int((time.monotonic() - self.opened) * 1000))
+            QTimer.singleShot(wait, panel, lambda: panel.show_choice(model, effort))
+            self.hide_panel.start(8000)
+            return
+        panel = SelectorPanel(model, effort, WIDE)
+        panel.picked.connect(lambda m, e: self.app and self.app.pick(m, e))
+        panel.changed.connect(self.model_changed)
+        self.open_extra(panel, "Model")
+
+    def model_changed(self, text):
+        if self.kind == "idle":
+            self.status = text
+        self.flash = time.monotonic()
+        self.light.start()
+        self.refresh()
+        self.hide_panel.start(8000)
+
+    def open_extra(self, panel, title):
         if self.buttons.isVisible():
             return
-        self.remove_usage()
+        self.remove_extra()
         self.panel_row.hide()
-        self.usage_panel = UsagePanel(data)
-        self.content.layout().insertWidget(1, self.usage_panel)
-        self.usage_panel.show()
+        self.extra, self.opened = panel, time.monotonic()
+        self.content.layout().insertWidget(1, panel)
+        panel.show()
         if self.kind == "idle":
-            self.status = "Usage"
+            self.status = title
         self.refresh()
         self.hide_panel.start(20_000)
 
-    def remove_usage(self):
-        if self.usage_panel:
-            self.usage_panel.hide()
-            self.usage_panel.deleteLater()
-            self.usage_panel = None
+    def remove_extra(self):
+        if self.extra:
+            self.extra.hide()
+            self.extra.deleteLater()
+            self.extra = None
 
     @property
     def is_open(self):
-        return bool(self.usage_panel) or not self.panel_row.isHidden()
+        return bool(self.extra) or not self.panel_row.isHidden()
 
     def clear_panel(self):
         if self.buttons.isVisible():
@@ -388,13 +393,15 @@ class Bar(QWidget):
             self.hide_panel.start(3000)     # the user can still be reading it
             return
         self.panel_row.hide()
-        self.remove_usage()
+        if self.extra and not self.field.text():
+            self.give_back_focus()          # a click on the panel gave the focus to the bar
+        self.remove_extra()
         if self.kind == "idle":
             self.status = ""
         self.refresh()
 
     def set_question(self, question):
-        self.remove_usage()
+        self.remove_extra()
         self.show_panel(question, "ask")
         self.buttons.show()
         self.fit()
@@ -443,7 +450,7 @@ class Bar(QWidget):
         elif self.kind != "idle":
             width = self.widest = max(width, self.widest)   # do not go in and out at each step
         width = min(max(width, NARROW), WIDE)
-        height = HEIGHT + (self.usage_panel.height() if self.usage_panel else 0)
+        height = HEIGHT + (self.extra.height() if self.extra else 0)
         if not self.panel_row.isHidden():
             height += self.panel.heightForWidth(self.panel.width()) + 14
         if not self.buttons.isHidden():
@@ -457,7 +464,7 @@ class Bar(QWidget):
         self.motion.stop()
         self.setFixedHeight(int(max(height, self.size_now.height())) + 2 * SHADOW)
         self.set_size(self.size_now)        # the content gets its full height before the motion
-        if self.isVisible() and (not windows or windows.animations_on()):
+        if self.isVisible() and animations_on():
             self.motion.setStartValue(self.size_now)
             self.motion.setEndValue(wanted)
             self.motion.start()
@@ -481,6 +488,10 @@ class Bar(QWidget):
         self.move(area.x() + (area.width() - self.width()) // 2, area.y() + 12 - SHADOW)
 
     def animate(self):
+        if self.flash and time.monotonic() - self.flash > FLASH:
+            self.flash = 0
+            if not self.is_moving():
+                self.light.stop()
         self.update()
         if self.main.icon == "wave":
             self.main.update()
@@ -520,7 +531,14 @@ class Bar(QWidget):
         shine.setColorAt(1, QColor(255, 255, 255, 20))
         painter.setPen(QPen(shine, 1))
         painter.drawPath(edge)
-        if self.kind == "work" and self.light.isActive():
+        if self.flash:
+            left = max(0.0, 1 - (time.monotonic() - self.flash) / FLASH)
+            for size, strength in ((9, 40), (5, 70), (1.8, 255)):
+                colour = QColor(ORANGE)
+                colour.setAlpha(int(strength * left))
+                painter.setPen(QPen(colour, size))
+                painter.drawPath(edge)
+        elif self.kind == "work" and self.light.isActive():
             self.paint_light(painter, edge)
         elif self.kind != "idle":
             colour = QColor(YELLOW if self.kind == "ask" else ORANGE)

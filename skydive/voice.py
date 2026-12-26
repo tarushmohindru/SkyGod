@@ -2,6 +2,7 @@
 import numpy as np
 
 RATE = 16000
+INVENTED = ("you", "thank you", "thanks for watching", "bye")   # Whisper hears these in noise
 
 
 class Microphone:
@@ -32,4 +33,5 @@ class Microphone:
             return ""  # too short or silent; Whisper invents words from silence
         segments, _ = self.model.transcribe(
             audio, beam_size=1, condition_on_previous_text=False)
-        return " ".join(s.text.strip() for s in segments).strip()
+        text = " ".join(s.text.strip() for s in segments).strip()
+        return "" if text.lower().strip(" .!") in INVENTED else text

@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
+from skydive import models
 from skydive.app import App, Console, explain
 
 
@@ -32,6 +33,14 @@ class ScriptedModel:
                     if outer.script:
                         block = outer.script.pop(0)
                 self.send_response(200)
+                if not body.get("stream"):    # Claude Code tries a model before it changes to it
+                    self.send_header("content-type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(json.dumps({
+                        "id": "msg_1", "type": "message", "role": "assistant", "content": [block],
+                        "model": body["model"], "stop_reason": "end_turn", "stop_sequence": None,
+                        "usage": {"input_tokens": 1, "output_tokens": 1}}).encode())
+                    return
                 self.send_header("content-type", "text/event-stream")
                 self.end_headers()
                 try:
@@ -85,6 +94,7 @@ def run(monkeypatch, tmp_path):
             monkeypatch.delenv(name)
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
     monkeypatch.setattr("skydive.app.LOG_FILE", tmp_path / "logs" / "runs.log")
+    monkeypatch.setattr("skydive.models.FILE", tmp_path / "settings.json")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
     monkeypatch.setenv("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
 
@@ -131,7 +141,8 @@ def test_task_runs_and_pictures_reach_the_model(run, tmp_path):
     first, second, third = model.requests
     # Claude Code can add a placeholder that the model cannot call.
     assert sorted(t["name"] for t in first["tools"] if not t.get("defer_loading")) == [
-        "mcp__desktop__act", "mcp__desktop__look", "mcp__desktop__show_usage", "mcp__desktop__zoom"]
+        "mcp__desktop__act", "mcp__desktop__change_model", "mcp__desktop__look",
+        "mcp__desktop__show_usage", "mcp__desktop__zoom"]
     kinds = [c["type"] for c in results(second)[0]["content"]]
     assert kinds[:2] == ["text", "image"]
     assert "looks the same" in json.dumps(results(third)[-1])
@@ -185,6 +196,33 @@ def test_usage_opens_without_the_model_and_also_as_a_tool(run):
     # With an API key there are no plan limits, but Claude Code did answer the request.
     assert not shown[0]["limits"] and "Claude subscription" in shown[0]["notes"][0]
     assert "This app today: 1 task" in json.dumps(results(model.requests[1])[-1])
+
+
+def test_model_and_effort_really_change(run):
+    shown = []
+
+    async def scenario(app):
+        app.ui.selector = lambda *choice: shown.append(choice)
+        await app.command("Change the model")                       # only opens the selector
+        await app.command("Change the model to Haiku with high effort")
+        assert app.idle.is_set()
+        await app.command("Do a task")
+        await app.idle.wait()
+        await app.command("I need your smartest brain for the next one")
+        await app.idle.wait()
+        app.pick("", "max")                                         # a click in the selector
+        await asyncio.sleep(0.5)
+        await app.command("Do the next task")
+        await app.idle.wait()
+
+    model = run([say("Done."), call("change_model", model="claude-fable-5-2"), say("Changed."),
+                 say("Done.")], scenario)
+    used = [(r["model"], r["output_config"]["effort"]) for r in model.requests]
+    assert used[0] == ("claude-haiku-5-5", "high")
+    assert used[-1] == ("claude-fable-5-2", "max")
+    assert shown == [("claude-opus-5-6", "low")] * 2 + [("claude-haiku-5-5", "high")] * 2 + [
+        ("claude-fable-5-2", "high"), ("claude-fable-5-2", "max")]
+    assert models.load() == ("claude-fable-5-2", "max")
 
 
 def test_steps_have_plain_words_for_the_user():

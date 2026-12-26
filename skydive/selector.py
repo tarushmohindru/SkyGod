@@ -110,11 +110,13 @@ class ModelRow(Choice):
 class EffortBar(Choice):
     """A bar with a stop for each effort level. Click it, or drag the knob."""
 
+    THICK, KNOB = 14, 11                    # the height of the bar, and the radius of the knob
+
     def __init__(self, index):
-        super().__init__("Effort", list(EFFORTS.values()), index, 20, 280)
+        super().__init__("Effort", list(EFFORTS.values()), index, 2 * self.KNOB + 2, 280)
 
     def index_at(self, x):
-        return round((x - 8) * (len(self.names) - 1) / (self.width() - 16))
+        return round((x - self.KNOB - 1) * (len(self.names) - 1) / (self.width() - 2 * self.KNOB - 2))
 
     def mouseMoveEvent(self, event):
         self.pick(self.index_at(event.position().x()))
@@ -123,19 +125,21 @@ class EffortBar(Choice):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(Qt.PenStyle.NoPen)
-        middle, step = self.height() / 2, (self.width() - 16) / (len(self.names) - 1)
-        knob = 8 + self.place * step
+        first, thick = self.KNOB + 1, self.THICK
+        middle, step = self.height() / 2, (self.width() - 2 * first) / (len(self.names) - 1)
+        knob = first + self.place * step
         painter.setBrush(QColor(255, 255, 255, 28))
-        painter.drawRoundedRect(QRectF(0, middle - 2, self.width(), 4), 2, 2)
+        painter.drawRoundedRect(QRectF(0, middle - thick / 2, self.width(), thick), thick / 2,
+                                thick / 2)
         painter.setBrush(QColor(ORANGE))
-        painter.drawRoundedRect(QRectF(0, middle - 2, knob, 4), 2, 2)
+        painter.drawRoundedRect(QRectF(0, middle - thick / 2, knob, thick), thick / 2, thick / 2)
         for i in range(len(self.names)):
             if i > self.place:
                 painter.setBrush(QColor(255, 255, 255, 90))
-                painter.drawEllipse(QPointF(8 + i * step, middle), 1.5, 1.5)
+                painter.drawEllipse(QPointF(first + i * step, middle), 2, 2)
         painter.setPen(QPen(QColor(ORANGE), 1.5) if self.hasFocus() else Qt.PenStyle.NoPen)
         painter.setBrush(QColor(TEXT))
-        painter.drawEllipse(QPointF(knob, middle), 7, 7)
+        painter.drawEllipse(QPointF(knob, middle), self.KNOB, self.KNOB)
 
 
 class SelectorPanel(QWidget):
@@ -170,7 +174,7 @@ class SelectorPanel(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 2, 18, 14)
         layout.setSpacing(0)
-        for item, space in ((self.models, 8), (self.about, 16), (line, 4), (self.efforts, 2),
+        for item, space in ((self.models, 8), (self.about, 16), (line, 6), (self.efforts, 5),
                             (ends, 0)):
             (layout.addLayout if isinstance(item, QHBoxLayout) else layout.addWidget)(item)
             layout.addSpacing(space)

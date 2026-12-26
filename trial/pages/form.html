@@ -1,0 +1,12 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<style>body{font:17px system-ui,sans-serif;max-width:760px;margin:32px auto;padding:0 20px;line-height:1.5}
+button,input,select{font:inherit;padding:6px 12px;margin:4px 0}label{display:block;margin:10px 0}</style>
+<script>const send=state=>fetch("/post"+location.pathname,{method:"POST",body:JSON.stringify(state)})</script><title>Contact details</title><h1>Contact details</h1>
+<form><label>First name <input name="first"></label><label>Last name <input name="last"></label>
+<label>City <input name="city"></label>
+<label>Country <select name="country"><option>Select<option>Austria<option>Canada<option>India<option>Norway</select></label>
+<label>Preferred contact <br><input type="radio" name="contact" value="mail" id="m"> <label for="m" style="display:inline">Mail</label>
+<input type="radio" name="contact" value="phone" id="p"> <label for="p" style="display:inline">Phone</label></label>
+<label><input type="checkbox" name="news"> Monthly newsletter</label>
+<label>Comment <input name="comment" size="40"></label><button>Save</button></form><p id="done" role="status"></p>
+<script>document.forms[0].onsubmit=e=>{e.preventDefault();send(Object.fromEntries(new FormData(e.target)));done.textContent="Your details are saved."}</script>

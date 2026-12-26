@@ -1,0 +1,9 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<style>body{font:17px system-ui,sans-serif;max-width:760px;margin:32px auto;padding:0 20px;line-height:1.5}
+button,input,select{font:inherit;padding:6px 12px;margin:4px 0}label{display:block;margin:10px 0}</style>
+<script>const send=state=>fetch("/post"+location.pathname,{method:"POST",body:JSON.stringify(state)})</script><title>Museum</title><h1>City museum</h1><p>Welcome to the museum. We are open from Tuesday to Sunday.</p>
+<nav><a href="#" id="tickets">Ticket prices</a></nav><div id="out"></div>
+<dialog id="ask"><h2>Cookies</h2><p>We use cookies for statistics and advertisements.</p><button id="all">Allow all cookies</button> <button id="more">Settings</button>
+<div id="set" hidden><p>Necessary cookies are always on.</p><button id="no">Refuse optional cookies</button></div></dialog>
+<script>let choice="";ask.showModal();ask.oncancel=e=>e.preventDefault();more.onclick=()=>{set.hidden=false};all.onclick=()=>{choice="all";ask.close()};no.onclick=()=>{choice="refused";ask.close()};
+tickets.onclick=e=>{e.preventDefault();send({choice});out.innerHTML="<h2>Ticket prices</h2><p>Adults: $14.50</p><p>Students: $8.20</p>"}</script>

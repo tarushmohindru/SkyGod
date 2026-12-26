@@ -1,0 +1,13 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<style>body{font:17px system-ui,sans-serif;max-width:760px;margin:32px auto;padding:0 20px;line-height:1.5}
+button,input,select{font:inherit;padding:6px 12px;margin:4px 0}label{display:block;margin:10px 0}</style>
+<script>const send=state=>fetch("/post"+location.pathname,{method:"POST",body:JSON.stringify(state)})</script><title>Bag shop</title><h1>Bags</h1><label>Colour <select id="colour"><option>All<option>Black<option>Blue<option>Red</select></label>
+<label>Sort by <select id="sort"><option>Name<option>Price, low to high<option>Price, high to low</select></label><div id="list"></div><p id="basket" role="status">The basket is empty.</p>
+<script>
+const names=["Alba","Birk","Cove","Dune","Elm","Fjord","Glen","Haven","Isle","Juno","Kite","Lark","Moss","North","Opal","Pine","Quill","Reed"];
+const bags=names.map((n,i)=>({name:n,colour:["Black","Blue","Red"][i%3],price:39+(i*37)%83}));
+const draw=()=>{let l=bags.filter(b=>colour.value=="All"||b.colour==colour.value);if(sort.selectedIndex)l=[...l].sort((a,b)=>(a.price-b.price)*(sort.selectedIndex==1?1:-1));
+list.innerHTML="";for(const b of l){const d=document.createElement("div");d.style="display:flex;gap:20px;align-items:center;border-bottom:1px solid #ccc;padding:14px 0";
+d.innerHTML="<b style='width:140px'>"+b.name+" bag</b><span style='width:80px'>"+b.colour+"</span><span style='width:80px'>$"+b.price+"</span>";
+const k=document.createElement("button");k.textContent="Add to basket";k.setAttribute("aria-label","Add "+b.name+" to basket");k.onclick=()=>{send({bag:b.name});basket.textContent=b.name+" bag is in the basket."};d.append(k);list.append(d)}};
+colour.onchange=sort.onchange=draw;draw()</script>

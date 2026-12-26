@@ -1,0 +1,10 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<style>body{font:17px system-ui,sans-serif;max-width:760px;margin:32px auto;padding:0 20px;line-height:1.5}
+button,input,select{font:inherit;padding:6px 12px;margin:4px 0}label{display:block;margin:10px 0}</style>
+<script>const send=state=>fetch("/post"+location.pathname,{method:"POST",body:JSON.stringify(state)})</script><title>Shop policy</title><h1>Shop policy</h1><main></main>
+<script>
+const topics=["Orders","Payment","Delivery","Delivery abroad","Gift cards","Returns","Repairs","Damaged goods","Lost parcels","Accounts","Privacy","Contact"];
+const filler=t=>("This part explains the rules for "+t.toLowerCase()+". Read it before you contact us, because most questions have an answer here. Our staff use the same rules in each shop, and they can show you a printed copy. ").repeat(4);
+for(const t of topics){const m=document.querySelector("main");m.insertAdjacentHTML("beforeend","<h2>"+t+"</h2>");
+for(let i=0;i<3;i++)m.insertAdjacentHTML("beforeend","<p>"+filler(t)+(i==1?({"Returns":"You have 30 days to return an item.","Damaged goods":"We pay the money back 45 days after we receive a damaged item.","Lost parcels":"We pay the money back after 60 days."}[t]||""):"")+"</p>")}
+</script>

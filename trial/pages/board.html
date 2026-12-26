@@ -1,0 +1,10 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<style>body{font:17px system-ui,sans-serif;max-width:760px;margin:32px auto;padding:0 20px;line-height:1.5}
+button,input,select{font:inherit;padding:6px 12px;margin:4px 0}label{display:block;margin:10px 0}</style>
+<script>const send=state=>fetch("/post"+location.pathname,{method:"POST",body:JSON.stringify(state)})</script><title>Task board</title><h1>Task board</h1><p>Drag a card to another column.</p><div id="b" style="display:flex;gap:16px"></div>
+<script>const cols={"To do":["Call the bank","Order paint","Book a train"],"Doing":["Write the report"],"Done":["Clean the desk"]};
+for(const [n,cards] of Object.entries(cols)){const d=document.createElement("section");d.dataset.name=n;d.style="flex:1;min-height:300px;background:#eceff3;border-radius:10px;padding:10px";d.innerHTML="<h2>"+n+"</h2>";b.append(d);
+for(const t of cards){const k=document.createElement("div");k.textContent=t;k.style="background:#fff;padding:12px;margin:8px 0;border-radius:8px;box-shadow:0 1px 3px #0004;cursor:grab;touch-action:none;user-select:none";d.append(k);
+k.onpointerdown=e=>{k.setPointerCapture(e.pointerId);const x=e.clientX,y=e.clientY;k.onpointermove=m=>k.style.transform="translate("+(m.clientX-x)+"px,"+(m.clientY-y)+"px)";
+k.onpointerup=u=>{k.onpointermove=k.onpointerup=null;k.style.transform="";k.hidden=true;const to=document.elementFromPoint(u.clientX,u.clientY)?.closest("section");k.hidden=false;if(to)to.append(k);
+send(Object.fromEntries([...b.children].map(s=>[s.dataset.name,[...s.querySelectorAll("div")].map(q=>q.textContent)])))}}}}</script>

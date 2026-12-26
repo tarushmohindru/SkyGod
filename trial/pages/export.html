@@ -1,0 +1,6 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<style>body{font:17px system-ui,sans-serif;max-width:760px;margin:32px auto;padding:0 20px;line-height:1.5}
+button,input,select{font:inherit;padding:6px 12px;margin:4px 0}label{display:block;margin:10px 0}</style>
+<script>const send=state=>fetch("/post"+location.pathname,{method:"POST",body:JSON.stringify(state)})</script><title>Export</title><h1>Export</h1><button id="start">Start export</button><p id="state" role="status"></p>
+<script>start.onclick=()=>{start.disabled=true;let n=0;const t=setInterval(()=>{n+=1;state.textContent="Loading, "+Math.min(99,n*8)+"%";
+if(n==13){clearInterval(t);state.innerHTML="The export is ready. The code is <b>KX-7301</b>.";send({ready:true})}},700)}</script>

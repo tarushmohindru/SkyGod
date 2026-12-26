@@ -89,6 +89,22 @@ not keep pictures there. Typed text is cut to 40 characters.
 - Only the main screen is used.
 - Windows does not let a normal app control apps that run as administrator.
 
+## Measure it with real tasks
+
+`trial` is a fixed set of 24 tasks in six types: office, web, Windows system, coding, media and
+utilities. The set uses its own files (in `logs\trial`) and its own web pages on this computer, and it
+checks the real result of each task. Run it before and after a change.
+
+```powershell
+.venv\Scripts\python -m trial              # all the tasks, about 10 to 15 minutes
+.venv\Scripts\python -m trial web zip      # only these types or tasks
+.venv\Scripts\python -m trial --list       # the tasks and the last results
+```
+
+Claude uses the mouse and the keyboard during the test, and the test uses your plan limits. Close
+private windows first. A click or a key stops the test. Nobody answers questions during the test,
+so each question gets the answer no. The results are in `logs\trials.csv`. Some browser tabs stay open.
+
 ## Tests
 
 `python -m pytest tests` uses the real mouse and keyboard. On Linux, run it in Xvfb with a Python

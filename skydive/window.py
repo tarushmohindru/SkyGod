@@ -117,12 +117,72 @@ class RoundButton(QAbstractButton):
             painter.drawLine(QPointF(c, c + 4.5), QPointF(c, c + 7))
 
 
+class Meter(QWidget):
+    """A thin bar that shows a percentage."""
+
+    def __init__(self, percent):
+        super().__init__()
+        self.percent = min(max(percent, 0), 100)
+        self.setFixedHeight(4)
+
+    def paintEvent(self, _):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(255, 255, 255, 28))
+        painter.drawRoundedRect(QRectF(self.rect()), 2, 2)
+        if self.percent:
+            painter.setBrush(QColor("#ef4b45" if self.percent >= 90 else ORANGE))
+            painter.drawRoundedRect(QRectF(0, 0, max(4, self.width() * self.percent / 100), 4), 2, 2)
+
+
+class UsagePanel(QWidget):
+    """The plan limits as meters, and one line for this app. See usage.summary()."""
+
+    def __init__(self, data):
+        super().__init__()
+        self.setFixedWidth(WIDE)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 2, 18, 14)
+        layout.setSpacing(12)
+        for name, percent, when in data["limits"]:
+            line = QHBoxLayout()
+            line.setSpacing(8)
+            line.addWidget(self.label(name, 13, TEXT))
+            line.addWidget(self.label(when, 12, SOFT))
+            line.addStretch()
+            line.addWidget(self.label(f"{percent}% used", 13, TEXT))
+            row = QVBoxLayout()
+            row.setSpacing(6)
+            row.addLayout(line)
+            row.addWidget(Meter(percent))
+            layout.addLayout(row)
+        notes = QVBoxLayout()
+        notes.setSpacing(4)
+        for note in data["notes"]:
+            text = self.label(note, 12, SOFT)
+            text.setWordWrap(True)
+            text.setFixedWidth(WIDE - 36)
+            text.setFixedHeight(text.heightForWidth(WIDE - 36))
+            notes.addWidget(text)
+        layout.addLayout(notes)
+        self.setFixedHeight(layout.sizeHint().height())
+
+    @staticmethod
+    def label(text, pixels, colour):
+        label = QLabel(text, font=font(pixels))
+        label.setTextFormat(Qt.TextFormat.PlainText)
+        label.setStyleSheet(f"color: {colour}")
+        return label
+
+
 class Signals(QObject):
     """Carries calls from the agent's threads to the window's thread."""
     state = Signal(str, str)
     message = Signal(str, str, float)
     voice = Signal(str)
     question = Signal(str)
+    usage = Signal(object)
     answered = Signal()
     typing = Signal()
     finished = Signal()
@@ -185,6 +245,7 @@ class Bar(QWidget):
         first.setLayout(row)
         first.setFixedHeight(HEIGHT)
         layout.addWidget(first)
+        self.usage_panel = None             # made when the user asks for it
         layout.addWidget(self.panel_row)
         layout.addWidget(self.buttons)
         layout.addStretch()
@@ -206,6 +267,7 @@ class Bar(QWidget):
         self.signals.message.connect(self.set_message)
         self.signals.voice.connect(self.set_voice)
         self.signals.question.connect(self.set_question)
+        self.signals.usage.connect(self.set_usage)
         self.signals.answered.connect(self.end_question)
         self.signals.typing.connect(self.start_typing)
         self.status, self.text, self.widest = "", "", 0
@@ -224,6 +286,9 @@ class Bar(QWidget):
 
     def voice(self, state):
         self.signals.voice.emit(state)
+
+    def usage(self, data):
+        self.signals.usage.emit(data)
 
     def ask(self, question, stopped):
         """Wait for the user's answer. Claude's own clicks cannot answer: its hands wait here."""
@@ -280,18 +345,43 @@ class Bar(QWidget):
         self.panel_row.show()
         self.refresh()
 
+    def set_usage(self, data):
+        if self.buttons.isVisible():
+            return
+        self.remove_usage()
+        self.panel_row.hide()
+        self.usage_panel = UsagePanel(data)
+        self.content.layout().insertWidget(1, self.usage_panel)
+        self.usage_panel.show()
+        if self.kind == "idle":
+            self.status = "Usage"
+        self.refresh()
+        self.hide_panel.start(20_000)
+
+    def remove_usage(self):
+        if self.usage_panel:
+            self.usage_panel.hide()
+            self.usage_panel.deleteLater()
+            self.usage_panel = None
+
+    @property
+    def is_open(self):
+        return bool(self.usage_panel) or not self.panel_row.isHidden()
+
     def clear_panel(self):
         if self.buttons.isVisible():
             return
-        if self.panel_row.isVisible() and self.underMouse() and self.kind == "idle":
+        if self.is_open and self.underMouse() and self.kind == "idle":
             self.hide_panel.start(3000)     # the user can still be reading it
             return
         self.panel_row.hide()
+        self.remove_usage()
         if self.kind == "idle":
             self.status = ""
         self.refresh()
 
     def set_question(self, question):
+        self.remove_usage()
         self.show_panel(question, "ask")
         self.buttons.show()
         self.fit()
@@ -317,7 +407,7 @@ class Bar(QWidget):
         focus, idle = self.isActiveWindow(), self.kind == "idle"
         near = focus or self.underMouse()
         self.close_button.setVisible(near)
-        self.key.setVisible(idle and not near and not self.panel_row.isVisible())
+        self.key.setVisible(idle and not near and not self.is_open)
         text = self.status or (f"{HINT} to do something" if focus else HINT)
         if self.kind == "work" and focus:
             text = "Paused. Type a correction, or press Esc"
@@ -335,12 +425,12 @@ class Bar(QWidget):
                               if not w.isHidden())
         others += 6 * sum(not w.isHidden() for w in (self.key, self.close_button, self.main))
         width = others + metrics.horizontalAdvance(self.text) + 14
-        if self.isActiveWindow() or self.field.text() or not self.panel_row.isHidden():
+        if self.isActiveWindow() or self.field.text() or self.is_open:
             width = WIDE
         elif self.kind != "idle":
             width = self.widest = max(width, self.widest)   # do not go in and out at each step
         width = min(max(width, NARROW), WIDE)
-        height = HEIGHT
+        height = HEIGHT + (self.usage_panel.height() if self.usage_panel else 0)
         if not self.panel_row.isHidden():
             height += self.panel.heightForWidth(self.panel.width()) + 14
         if not self.buttons.isHidden():
@@ -489,6 +579,7 @@ class Bar(QWidget):
         if event.key() == Qt.Key.Key_Escape:
             self.field.clear()
             self.give_back_focus()
+            self.hide_panel.start(0)        # Esc also closes a reply or the usage
         else:
             super().keyPressEvent(event)
 

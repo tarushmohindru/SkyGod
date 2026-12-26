@@ -131,7 +131,7 @@ def test_task_runs_and_pictures_reach_the_model(run, tmp_path):
     first, second, third = model.requests
     # Claude Code can add a placeholder that the model cannot call.
     assert sorted(t["name"] for t in first["tools"] if not t.get("defer_loading")) == [
-        "mcp__desktop__act", "mcp__desktop__look", "mcp__desktop__zoom"]
+        "mcp__desktop__act", "mcp__desktop__look", "mcp__desktop__show_usage", "mcp__desktop__zoom"]
     kinds = [c["type"] for c in results(second)[0]["content"]]
     assert kinds[:2] == ["text", "image"]
     assert "looks the same" in json.dumps(results(third)[-1])
@@ -168,6 +168,23 @@ def test_correction_reaches_the_model_during_a_task(run):
     model = run([call("act", steps=[{"do": "wait", "seconds": 4}]), say("Changed.")], scenario)
     assert "No, the other file" not in json.dumps(model.requests[0])
     assert "No, the other file" in json.dumps(model.requests[1])
+
+
+def test_usage_opens_without_the_model_and_also_as_a_tool(run):
+    shown = []
+
+    async def scenario(app):
+        app.ui.usage = shown.append
+        await app.command("Show me your usage")
+        assert app.idle.is_set() and len(shown) == 1
+        await app.command("Did I use Claude a lot today?")
+        await app.idle.wait()
+
+    model = run([call("show_usage"), say("It is in the panel.")], scenario)
+    assert len(model.requests) == 2 and len(shown) == 2
+    # With an API key there are no plan limits, but Claude Code did answer the request.
+    assert not shown[0]["limits"] and "Claude subscription" in shown[0]["notes"][0]
+    assert "This app today: 1 task" in json.dumps(results(model.requests[1])[-1])
 
 
 def test_steps_have_plain_words_for_the_user():

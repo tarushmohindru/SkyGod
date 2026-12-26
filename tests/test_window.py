@@ -131,3 +131,22 @@ def test_each_state_can_be_drawn(bar, kind, capfd):
     QTest.qWait(50)
     empty = bar.grab().toImage().pixelColor(0, 0).alpha()
     assert empty == 0 and "Error" not in capfd.readouterr().err
+
+
+def test_usage_panel(bar):
+    QTest.qWait(300)
+    small = bar.height()
+    data = {"limits": [("5-hour limit", 23, "resets in 2 h"), ("Weekly limit", 95, "")],
+            "notes": ["This app today: 2 tasks"]}
+    bar.usage(data)
+    bar.usage(data)                                     # a second question replaces the panel
+    QTest.qWait(300)
+    assert bar.is_open and bar.height() > small + 80
+    assert bar.field.placeholderText() == "Usage"
+    bar.message("A short reply.", "done", 5)            # Claude's reply goes below the numbers
+    QTest.qWait(300)
+    assert bar.usage_panel.geometry().bottom() < bar.panel_row.geometry().top()
+    bar.start_typing()
+    QTest.keyClick(bar.field, Qt.Key.Key_Escape)
+    QTest.qWait(500)
+    assert not bar.is_open and bar.height() == small

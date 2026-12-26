@@ -36,6 +36,8 @@ A bar opens at the top of the screen.
 | Correct Claude during a task | Type or say the correction. Claude waits while you do this |
 | Stop | Select the stop button, say "stop", or click or press a key in another app |
 | Allow or refuse a step | Select a button below the question |
+| See your usage | Type or say "show my usage". The panel shows the limits of your Claude plan and today's tasks |
+| Close a reply or the usage panel | Press F8 and then Esc, or wait 20 seconds |
 | Move the bar | Drag it |
 | Close the app | Put the mouse on the bar and select the cross |
 

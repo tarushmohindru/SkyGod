@@ -49,7 +49,8 @@ not show in your own screenshots.
 Options:
 
 - `"Open Notepad and write a haiku"` after `skydive` does one task and then closes.
-- `--model claude-sonnet-5-6 --effort low` changes the model or the effort.
+- `--model claude-opus-5-6 --effort low` changes the model or the effort. The default model is
+  `claude-sonnet-5-6`.
 - `--whisper small` understands languages other than English.
 - `--type-key f7` and `--talk-key f10` change the keys. `--no-voice` and `--quiet` turn off speech
   input and spoken replies.

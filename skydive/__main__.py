@@ -35,7 +35,7 @@ async def run_in_terminal(args):
 def main():
     parser = argparse.ArgumentParser(prog="skydive", description=__doc__)
     parser.add_argument("task", nargs="?", help="do one task, then close")
-    parser.add_argument("--model", default="claude-opus-5-6")
+    parser.add_argument("--model", default="claude-sonnet-5-6")
     parser.add_argument("--effort", default="low",
                         choices=["low", "medium", "high", "xhigh", "max"])
     parser.add_argument("--talk-key", default="f9", help="the key to hold while you speak")

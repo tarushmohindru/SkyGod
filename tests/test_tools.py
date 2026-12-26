@@ -22,6 +22,7 @@ class FakeWindows:
     def __init__(self, *found):
         self.found, self.started, self.stays, self.admin = list(found), [], set(), False
         self.board, self.boards = {13: "of the user", 50001: "<b>of the user</b>"}, []
+        self.refuses, self.pages = False, []
         self.apps = {"Calculator": "calc-id", "Windows PowerShell": "ps-id", "Calendar": "cal-id"}
 
     def open_windows(self):
@@ -52,6 +53,8 @@ class FakeWindows:
         return False
 
     def show_window(self, hwnd, how):
+        if self.refuses:
+            return False
         window = next(w for w in self.found if w[0] == hwnd)
         self.found.remove(window)
         self.found.insert(0, window)
@@ -67,9 +70,15 @@ class FakeWindows:
     def start_menu(self):
         return self.apps
 
+    def front_handle(self):
+        return self.found[0][0]
+
+    def open_settings(self, page):
+        self.pages.append(page)
+
     def start_app(self, identifier):
         self.started.append(identifier)
-        self.found.insert(0, (99, "Calculator", "applicationframehost.exe", False, SCREEN))
+        self.found.insert(1 if self.refuses else 0, (99, "Calculator", "applicationframehost.exe", False, SCREEN))
 
 
 @pytest.fixture
@@ -122,6 +131,52 @@ def test_app_step_does_not_guess_what_to_close(system):
     system.stays.add(1)                     # the app asks the user to save
     ok, text = act(desktop, do="app", name="Excel", action="close")
     assert ok and "still open" in text
+
+
+def test_no_text_goes_to_another_window_when_an_app_does_not_come_to_the_front(system):
+    system.refuses = True
+    desktop, typed = make(system), []
+    desktop.do_type = typed.append
+    text, _, ok = desktop.act([{"do": "app", "name": "calc"}, {"do": "type", "text": "48"}])
+    assert not ok and "another window is in front" in text and not typed
+
+
+def test_no_text_goes_to_a_message_that_an_app_shows_at_its_start(system):
+    desktop, typed = make(system), []
+    desktop.do_type = typed.append
+    desktop.dialog = lambda window: "Cannot find result.txt, OK" if window == 99 else ""
+    steps = [{"do": "app", "name": "calc"}, {"do": "type", "text": "48"}]
+    text, _, ok = desktop.act(steps)
+    assert not ok and "Cannot find result.txt" in text and not typed
+    system.found.pop(0)
+    assert desktop.act(steps[:1])[2]        # nothing follows, and Claude gets the picture
+
+
+def test_open_accepts_a_page_of_the_windows_settings(system, monkeypatch):
+    opened = []
+    monkeypatch.setattr(module.webbrowser, "open", opened.append)
+    monkeypatch.setattr(Desktop, "_wait_for_change", lambda self, *a, **k: None)
+    desktop = make(system)
+    assert act(desktop, do="open", url="ms-settings:about")[0]
+    assert system.pages == ["ms-settings:about"]
+    for bad in ("ms-settings:about&x=1", "mailto:a@example.com", "shell:startup", "calculator:"):
+        assert not act(desktop, do="open", url=bad)[0], bad
+    assert not opened and len(system.pages) == 1
+
+
+def test_a_wait_finds_a_name_below_the_visible_part(system):
+    desktop = make(system, lambda where=None: [("text", "About", (0, 0, 9, 9))])
+    desktop.is_hidden = lambda name: name == "OS build"
+    started = time.monotonic()
+    ok, text = act(desktop, do="wait", names=["OS build", "Version"])
+    assert ok and "not on the screen" in text and time.monotonic() - started < 2.5
+
+
+def test_a_full_word_wins_over_a_part_of_a_word():
+    player = [("document", "Music player", (0, 0, 90, 90)), ("tab", "Music player", (0, 95, 9, 99)),
+              ("button", "Play Blue Morning", (20, 20, 30, 30))]
+    assert [e[1] for e in find_named(player, "play")] == ["Play Blue Morning"]
+    assert len(find_named(player, "playe")) == 2
 
 
 def test_a_shell_from_the_start_menu_needs_approval(system):
@@ -459,3 +514,21 @@ def test_text_of_the_largest_document_or_of_a_table(real, monkeypatch):
     assert elements.field_text() is None
     table = Item(50032, "Sheet", Item(50029, "B1", value="1210"), Item(50020, "Ready"))
     assert reader(real, table, monkeypatch).text() == "B1: 1210\nReady"
+
+
+def test_the_words_of_a_message_with_the_focus(real, monkeypatch):
+    def properties(item, parent=None, **values):
+        item.GetCurrentPropertyValue = lambda prop: values.get(
+            {real.WINDOW_HANDLE: "handle", real.CLASS_NAME: "name"}.get(prop))
+        item.parent = parent
+        return item
+    text, button = Item(50020, "Cannot find result.txt"), Item(50000, "OK")
+    window = properties(Item(50032, "Notepad"), handle=99)
+    box = properties(Item(50032, "", text, button), window, name="ContentDialog")
+    properties(button, box)
+    elements = reader(real, window, monkeypatch, field=button)
+    elements.uia = (*elements._start()[:1], None, None)
+    elements.uia[0].ControlViewWalker = SimpleNamespace(GetParentElement=lambda i: i.parent)
+    assert elements.dialog(99) == "Cannot find result.txt, OK"
+    properties(button, window)
+    assert elements.dialog(99) == ""        # the focus is in the window itself

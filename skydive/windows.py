@@ -33,6 +33,7 @@ CONTROL_TYPES = {
 }
 NAME, CONTROL_TYPE, RECT, ENABLED, OFFSCREEN = 30005, 30003, 30001, 30010, 30022
 VALUE, PASSWORD, HAS_TEXT = 30045, 30019, 30040
+CLASS_NAME, WINDOW_HANDLE, IS_MODAL, IS_DIALOG = 30012, 30020, 30077, 30174
 TEXT_PATTERN, SCROLL_ITEM_PATTERN = 10014, 10017
 TREE_CHILDREN, TREE_DESCENDANTS = 2, 4
 _last_front = None      # the last front window that is not our own
@@ -305,9 +306,7 @@ def show_window(hwnd, how):
     if how == "maximize":
         user32.ShowWindow(hwnd, 3)
     for _ in range(10):
-        # Windows lets only the program with the last input event change the front window.
-        nothing = _Input(0, _MouseInput(0, 0, 0, 0, 0, 0))
-        user32.SendInput(1, ctypes.byref(nothing), ctypes.sizeof(_Input))
+        _allow_front()
         user32.SetForegroundWindow(hwnd)
         time.sleep(0.05)
         if user32.GetForegroundWindow() == hwnd:
@@ -341,8 +340,24 @@ def start_menu():
     return _apps
 
 
+def _allow_front():
+    """Windows lets only the program with the last input event change the front window."""
+    nothing = _Input(0, _MouseInput(0, 0, 0, 0, 0, 0))
+    user32.SendInput(1, ctypes.byref(nothing), ctypes.sizeof(_Input))
+
+
 def start_app(identifier):
     os.startfile(f"shell:AppsFolder\\{identifier}")
+
+
+def open_settings(page):
+    """A page of the Windows settings, such as ms-settings:about."""
+    _allow_front()
+    os.startfile(page)
+
+
+def front_handle():
+    return user32.GetForegroundWindow()
 
 
 def _windows_to_read():
@@ -487,6 +502,41 @@ class Elements:
             return False
         pattern.QueryInterface(self.scroll_pattern).ScrollIntoView()
         return True
+
+    def is_hidden(self, name):
+        """Is a control or a text with this name in the window, but not on the screen?"""
+        return bool(self._call(self._find_hidden, name))
+
+    def _find_hidden(self, name):
+        self.uia = self.uia or self._start()
+        uia, _, _ = self.uia
+        return bool(uia.ElementFromHandle(_front()).FindFirst(
+            TREE_DESCENDANTS, uia.CreateAndCondition(
+                uia.CreatePropertyCondition(OFFSCREEN, True),
+                uia.CreatePropertyConditionEx(NAME, name, 3))))    # 3: any case, a part
+
+    def dialog(self, window):
+        """The words of the message box that has the focus, or "". The window itself is no
+        message box, although some small programs have a dialog as their only window."""
+        return self._call(self._dialog, window, timeout=1) or ""
+
+    def _dialog(self, window):
+        self.uia = self.uia or self._start()
+        uia, cache, _ = self.uia
+        item = uia.GetFocusedElement()
+        for _ in range(12):
+            if not item or item.GetCurrentPropertyValue(WINDOW_HANDLE) == window:
+                return ""
+            if (item.GetCurrentPropertyValue(IS_DIALOG) is True
+                    or item.GetCurrentPropertyValue(IS_MODAL) is True
+                    or item.GetCurrentPropertyValue(CLASS_NAME) in ("#32770", "ContentDialog")):
+                parts = item.FindAllBuildCache(
+                    TREE_DESCENDANTS, uia.CreatePropertyCondition(OFFSCREEN, False), cache)
+                names = (parts.GetElement(i).CachedName for i in range(parts.Length))
+                words = dict.fromkeys(" ".join((name or "").split()) for name in names)
+                return ", ".join(filter(None, words))[:200] or "a message"
+            item = uia.ControlViewWalker.GetParentElement(item)
+        return ""
 
     def field_text(self):
         """The text of the field that has the focus, or None when the app does not give it."""

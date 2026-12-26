@@ -9,6 +9,7 @@ import asyncio
 import csv
 import ctypes
 import json
+import os
 import re
 import shutil
 import statistics
@@ -18,6 +19,8 @@ import time
 from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+
+from pynput import keyboard
 
 from skydive import app as app_module
 from skydive import models
@@ -34,6 +37,8 @@ FIELDS = ("time", "version", "model", "effort", "type", "task", "result", "secon
 # Only a window that a test opened and that has one of these words in its title is closed.
 OUR_TITLES = re.compile(r"letter|report|notes|work|sales|shopping|result|prices\.py|steps\.py|"
                         r"serverlog|poster|trial|Bills|photos|Calculator|Settings", re.I)
+NOTEPAD_FILES = ("letter.txt", "report.txt", "notes.txt", "work.txt", "result.txt",
+                 "serverlog.txt", "shopping.txt")
 
 
 def windows_now():
@@ -50,6 +55,40 @@ def windows_now():
 
         windows.user32.EnumWindows(windows._EnumProc(visit), 0)
     return found
+
+
+def close_notepad_tabs(hwnd):
+    """Close the tabs of our files. Notepad opens its old tabs again at the next start, and it
+    shows an error message for each file that is gone."""
+    def ours(title):
+        return title.removesuffix(" - Notepad").strip("*") in NOTEPAD_FILES
+
+    keys, title = keyboard.Controller(), windows_now().get(hwnd, "")
+    while ours(title) and windows.show_window(hwnd, "front"):
+        with keys.pressed(keyboard.Key.ctrl):
+            keys.tap("w")
+        time.sleep(0.4)
+        old, title = title, windows_now().get(hwnd, "")
+        if title == old:                    # Notepad asks to save it: leave it open
+            keys.tap(keyboard.Key.esc)
+            break
+
+
+def clean_notepad():
+    """Remove the tabs that an earlier test left. The files must be there, or Notepad shows an
+    error message for each of them."""
+    before = windows_now()
+    if not windows or any(title.endswith("- Notepad") for title in before.values()):
+        return                              # Notepad is in use, so leave it
+    FOLDER.mkdir(parents=True, exist_ok=True)
+    for name in NOTEPAD_FILES:
+        (FOLDER / name).touch()
+    os.startfile(FOLDER / NOTEPAD_FILES[0])
+    time.sleep(3)
+    for hwnd, title in windows_now().items():
+        if hwnd not in before and title.endswith("- Notepad"):
+            close_notepad_tabs(hwnd)
+            windows.user32.PostMessageW(ctypes.c_void_p(hwnd), 0x10, 0, 0)  # WM_CLOSE
 
 
 class Site:
@@ -140,6 +179,8 @@ class Run:
             program.terminate()
         for hwnd, title in windows_now().items():
             if hwnd not in self.before and OUR_TITLES.search(title):
+                if title.endswith("- Notepad"):
+                    close_notepad_tabs(hwnd)
                 windows.user32.PostMessageW(ctypes.c_void_p(hwnd), 0x10, 0, 0)  # WM_CLOSE
 
 
@@ -299,6 +340,7 @@ def main():
     for left in range(5, 0, -1):
         print(f"Start in {left} s", end="\r", flush=True)
         time.sleep(1)
+    clean_notepad()
     try:
         asyncio.run(run_all(tasks, args))
     except KeyboardInterrupt:

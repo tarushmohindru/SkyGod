@@ -2,6 +2,7 @@
 import shutil
 import subprocess
 import sys
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
@@ -101,3 +102,24 @@ def test_all_types_are_in_the_set():
     assert len(tasks.TASKS) == 24
     assert {t.kind for t in tasks.TASKS} == {"office", "web", "system", "coding", "media",
                                              "utilities"}
+
+
+def test_only_the_notepad_tabs_of_the_test_are_closed(monkeypatch):
+    tabs, pressed = ["shopping.txt", "letter.txt", "diary.txt", "work.txt"], []
+
+    class Keys:
+        pressed = staticmethod(lambda key: nullcontext())
+
+        def tap(self, key):
+            pressed.append(key)
+            if key == "w" and tabs[0] != "*notes.txt":
+                tabs.pop(0)
+    monkeypatch.setattr(trial.keyboard, "Controller", Keys)
+    monkeypatch.setattr(trial, "windows", SimpleNamespace(show_window=lambda hwnd, how: True))
+    monkeypatch.setattr(trial, "windows_now", lambda: {5: f"{tabs[0]} - Notepad"})
+    monkeypatch.setattr(trial.time, "sleep", lambda seconds: None)
+    trial.close_notepad_tabs(5)
+    assert tabs == ["diary.txt", "work.txt"]
+    tabs[:] = ["*notes.txt"]                # not saved, so Notepad asks
+    trial.close_notepad_tabs(5)
+    assert tabs == ["*notes.txt"] and pressed[-1] == trial.keyboard.Key.esc

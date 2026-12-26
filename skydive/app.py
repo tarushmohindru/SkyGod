@@ -84,7 +84,8 @@ ACT_SCHEMA = {
                    "description": "click: find the name in the taskbar"},
             "at": {**POINT, "description": "[x, y] in the last full picture"},
             "to": {**POINT, "description": "drag: the end point"},
-            "url": {"type": "string", "description": "open: the web address"},
+            "url": {"type": "string", "description": "open: the web address, or a page of the "
+                    "Windows settings such as ms-settings:about"},
             "text": {"type": "string", "description": "type: the text"},
             "keys": {"type": "string", "description": "key: for example enter, ctrl+s, alt+tab"},
             "count": {"type": "integer", "description": "click or key: how many times"},
@@ -119,6 +120,8 @@ def explain(step):
     kind, name = step.get("do"), step.get("name")
     if kind == "open":
         url = str(step.get("url", ""))
+        if url.startswith("ms-settings:"):
+            return "Opening Settings"
         return f"Opening {urlsplit(url if '://' in url else 'https://' + url).hostname}"
     if kind == "app":
         verb = {"close": "Closing", "minimize": "Minimizing", "maximize": "Maximizing"}.get(

@@ -83,8 +83,10 @@ def find_named(elements, name):
     if match := re.fullmatch(r'\s*([a-z ]+?)\s*"(.+)"\s*', name):
         elements, name = [e for e in elements if e[0] == match[1]], match[2]
     want = " ".join(name.lower().split())
-    exact = [e for e in elements if e[1].lower() == want]
-    found = exact or [e for e in elements if want in e[1].lower()]
+    part = [e for e in elements if want in e[1].lower()]
+    exact = [e for e in part if e[1].lower() == want]
+    word = re.compile(rf"(?<!\w){re.escape(want)}(?!\w)")     # "Play", but not "Music player"
+    found = exact or [e for e in part if word.search(e[1].lower())] or part
     unique = list({e[2]: e for e in found}.values())
     # A control can contain a control with the same name, such as a list box and its text field.
     return [e for e in unique if not any(
@@ -162,10 +164,13 @@ class Desktop:
         self.read_text = getattr(self.elements, "text", lambda: "")
         self.field_text = getattr(self.elements, "field_text", lambda: None)
         self.reveal = getattr(self.elements, "reveal", lambda name: False)
+        self.is_hidden = getattr(self.elements, "is_hidden", lambda name: False)
+        self.dialog = getattr(self.elements, "dialog", lambda window: "")
         self.paste_in = set(PASTE_APPS)     # and the apps that lost letters before
         self.looked = -9.0                  # when Claude got the last picture
         self.after_step = False             # this call already did a step
         self.next_waits = False             # the next step waits for a named control
+        self.more_steps = False             # this step is not the last one of the call
         self.target = None                  # where we last put the mouse
         self.settle_limit = 1.5             # the longest time to watch the screen after a step
         self.allowed_shells = set()
@@ -598,6 +603,7 @@ class Desktop:
         end = started + min(MAX_WAIT, limit or 10)
         # When nothing at all changes, the name will probably not come.
         patience, before, changed = max(3, limit / 3), None, started
+        look_below = bool(names)            # look one time below the visible part of the window
         while True:
             paused = self.check()
             started, end, changed = (t + paused for t in (started, end, changed))
@@ -619,6 +625,12 @@ class Desktop:
             if before is None or view[0] != before[0] or self._differs(view[1], before[1]):
                 changed = now
             before = view
+            if look_below and now - changed > 1:
+                look_below = False
+                for name in names:
+                    if self.is_hidden(name):
+                        return (f'"{name}" is in the window, but not on the screen. Use `read`, '
+                                "or scroll")
             if now > end or now - changed > patience:
                 why = "Not found: " + ", ".join(f'"{n}"' for n in names) if names else \
                     f'"{gone}" is still there'
@@ -699,13 +711,27 @@ class Desktop:
             if time.monotonic() > end:
                 return f'"{names[0]}" started, but it has no new window yet'
             self._sleep(0.1)
-        windows.show_window(new[0][0], "front")
+        in_front = windows.show_window(new[0][0], "front")
         self.settle()
+        # The next steps can type, so the text must not go to the window that was in front before.
+        front = windows.front_handle()
+        if not in_front and front in before:
+            raise StepError(f'"{names[0]}" started, but another window is in front of it')
+        if self.more_steps and (message := self.dialog(new[0][0])):
+            raise StepError(f'"{names[0]}" started and shows a message: "{message}". Answer it '
+                            "first.")
         return f'"{names[0]}" started'
 
     def do_open(self, step):
-        """Open a web page in the default browser. Only web addresses, never files or programs."""
+        """Open a web page in the default browser, or a page of the Windows settings. Never a
+        file or a program."""
         url = step["url"].strip()
+        if windows and re.fullmatch(r"ms-settings:[\w-]*", url):
+            self.check()
+            windows.open_settings(url)
+            return self._wait_for_change(4, quiet=0.2)
+        if re.match(r"(?!localhost:)[a-z][\w+-]*:(?!//|\d)", url, re.I):
+            raise StepError("Only http, https and ms-settings addresses can be opened")
         if "://" not in url:
             url = "https://" + url
         parts = urlsplit(url)
@@ -768,6 +794,7 @@ class Desktop:
                     after.get("name") or after.get("names"))
                 self.settle_limit = 0.2 if self.next_waits else 1.5
                 self.after_step = number > 1
+                self.more_steps = number < len(steps)
                 result = handler(step)
                 done.append(f"{number}. {kind}: done" + (f". {result}" if result else ""))
             except (StepError, KeyError, ValueError, TypeError, AttributeError) as error:

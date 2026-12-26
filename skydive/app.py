@@ -124,7 +124,7 @@ class App:
         self.desktop.on_step = lambda step: self.working(explain(step))
         self.desktop.clear_way = ui.clear_way
         self.takeover = Takeover(self.desktop, self.took_over, args.talk_key, self.talk,
-                                 args.type_key, self.paused)
+                                 args.type_key)
         self.inputs = asyncio.Queue()
         self.doing = "Thinking"
         self.speaker = windows.Speaker() if windows and not args.quiet else None
@@ -225,12 +225,6 @@ class App:
         self.log(f"  {'Approved' if allowed else 'Not approved'}")
         self.ui.state("work", self.doing)
         return allowed
-
-    def paused(self, on):               # called on a listener thread
-        if on:
-            self.ui.state("pause", "Paused while you move the mouse")
-        elif self.takeover.active:
-            self.ui.state("work", self.doing)
 
     def took_over(self, why):           # called on a listener thread
         self.log(f"\n  Stopped, because {why}.")

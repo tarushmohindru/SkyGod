@@ -34,11 +34,13 @@ A bar opens at the top of the screen.
 | Type a task | Press F8 in any app, type, press Enter |
 | Talk | Hold F9 while you speak, or select the microphone and select it again when you finish |
 | Correct Claude during a task | Type or say the correction. Claude waits while you do this |
-| Pause | Move the mouse. Claude continues when the mouse is still for 1.5 seconds |
 | Stop | Select the stop button, say "stop", or click or press a key in another app |
 | Allow or refuse a step | Select a button below the question |
 | Move the bar | Drag it |
 | Close the app | Put the mouse on the bar and select the cross |
+
+You can move the mouse while Claude works. Claude continues, and it puts the pointer back for each
+click.
 
 The bar is small when it waits, and it grows for text, replies and questions. A blue light on its edge
 shows that Claude works. A yellow edge shows that Claude waits for you.

@@ -420,11 +420,9 @@ class Bar(QWidget):
         if self.kind == "work" and self.light.isActive():
             self.paint_light(painter, edge)
         elif self.kind != "idle":
-            colour = QColor(AMBER if self.kind in ("ask", "pause") else ICE)
+            colour = QColor(AMBER if self.kind == "ask" else ICE)
             if self.kind == "listen":
                 colour.setAlpha(int(150 + 80 * math.sin(time.monotonic() * 4)))
-            elif self.kind == "pause":
-                colour.setAlpha(110)
             painter.setPen(QPen(colour, 1.3))
             painter.drawPath(edge)
 

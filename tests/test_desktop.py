@@ -238,17 +238,12 @@ def test_pause_holds_actions(window):
     assert window.lines.get(timeout=2) == "clicked"
 
 
-def test_takeover_ignores_our_own_and_small_moves():
+def test_takeover_ignores_the_talk_key_our_keys_and_answers():
     desktop, reasons = make(), []
     takeover = Takeover(desktop, reasons.append, "f9", lambda pressed: None)
     takeover.active = True
-    desktop.target = (500, 500)
-    takeover._moved(10, 10)
-    takeover._moved(500, 500)                 # our own jump
-    takeover._moved(505, 503)                 # a small knock
-    takeover._pressed(keyboard.Key.f9)        # the talk key is not a stop
+    takeover._pressed(keyboard.Key.f9)
     takeover._pressed(keyboard.Key.enter, True)
-    assert not reasons
     desktop.asking = True
     takeover._pressed(keyboard.Key.enter)
     assert not reasons
@@ -257,23 +252,24 @@ def test_takeover_ignores_our_own_and_small_moves():
     assert reasons == ["you clicked"] and desktop.stop.is_set()
 
 
-def test_mouse_movement_pauses_until_the_mouse_is_still():
-    desktop, pauses = make(), []
-    takeover = Takeover(desktop, lambda why: pytest.fail(why), "f9", None,
-                        on_pause=pauses.append)
-    takeover.active = True
-    for i in range(10):
-        takeover._moved(520 + i * 20, 520)
-    assert pauses == [True] and not desktop.may_run.is_set()
-    takeover._resume_when_still()
-    assert pauses == [True]
-    takeover.since -= 2
-    takeover.is_ours = lambda x, y: True      # the pointer is on our window
-    takeover._resume_when_still()
-    assert pauses == [True]
-    takeover.is_ours = lambda x, y: False
-    takeover._resume_when_still()
-    assert pauses == [True, False] and desktop.may_run.is_set() and not desktop.stop.is_set()
+def test_click_is_correct_although_the_user_moves_the_mouse(window):
+    desktop = make(window)
+    move = desktop._move
+
+    def disturbed(x, y):
+        move(x, y)
+        desktop.mouse.position = (5, 5)       # the user's hand, just before the click
+    desktop._move = disturbed
+    assert desktop.act([{"do": "click", "name": "Save"}])[2]
+    assert window.lines.get(timeout=2) == "clicked"
+
+
+def test_a_pause_does_not_use_up_a_wait(window):
+    desktop = make(window)
+    desktop.hold("type")
+    threading.Timer(0.8, desktop.release, ("type",)).start()
+    assert desktop.act([{"do": "wait", "name": "Save", "timeout": 0.3}])[2]
+    assert any(note.startswith("paused 0.8") and "type" in note for note in desktop.notes)
 
 
 def test_input_in_our_own_window_does_not_stop_claude():
@@ -289,8 +285,8 @@ def test_input_in_our_own_window_does_not_stop_claude():
 def test_two_reasons_to_pause():
     desktop = make()
     desktop.hold("talk")
-    desktop.hold("mouse")
-    desktop.release("mouse")
+    desktop.hold("type")
+    desktop.release("type")
     assert not desktop.may_run.is_set()
     desktop.release("talk")
     assert desktop.may_run.is_set()

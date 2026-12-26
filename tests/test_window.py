@@ -125,7 +125,7 @@ def test_width_follows_the_text_and_does_not_go_in_and_out(bar):
     assert bar.card.geometry().center().x() == bar.rect().center().x()
 
 
-@pytest.mark.parametrize("kind", ["idle", "work", "listen", "pause", "ask"])
+@pytest.mark.parametrize("kind", ["idle", "work", "listen", "ask"])
 def test_each_state_can_be_drawn(bar, kind, capfd):
     bar.state(kind, "Text")
     QTest.qWait(50)

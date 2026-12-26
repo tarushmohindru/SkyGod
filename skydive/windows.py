@@ -31,6 +31,7 @@ CONTROL_TYPES = {
 }
 NAME, CONTROL_TYPE, RECT, ENABLED, OFFSCREEN = 30005, 30003, 30001, 30010, 30022
 TREE_DESCENDANTS = 4
+_last_front = None      # the last front window that is not our own
 
 
 user32.WindowFromPoint.argtypes = [wintypes.POINT]
@@ -52,6 +53,32 @@ def start_com():
     import comtypes.client
     comtypes.CoInitializeEx(comtypes.COINIT_MULTITHREADED)
     return comtypes
+
+
+# ---- the mouse ----
+class _MouseInput(ctypes.Structure):
+    _fields_ = [("dx", ctypes.c_int32), ("dy", ctypes.c_int32), ("data", ctypes.c_uint32),
+                ("flags", ctypes.c_uint32), ("time", ctypes.c_uint32), ("extra", ctypes.c_size_t)]
+
+
+class _Input(ctypes.Structure):
+    _fields_ = [("type", ctypes.c_uint32), ("mouse", _MouseInput)]  # type 0 is the mouse
+
+
+user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(_Input), ctypes.c_int]
+
+
+def click(x, y, button="left", count=1):
+    """Move and click in one call. Windows puts no other input between the events of one
+    call, so the click goes to the correct point although the user moves the mouse."""
+    left, top, width, height = (user32.GetSystemMetrics(i) for i in (76, 77, 78, 79))
+    px, py = (int((v - start + 0.5) * 65536 / size)     # 65536 units for the whole desktop
+              for v, start, size in ((x, left, width), (y, top, height)))
+    down, up = {"left": (0x2, 0x4), "right": (0x8, 0x10), "middle": (0x20, 0x40)}[button]
+    flags = [0x1 | 0x8000 | 0x4000] + [down, up] * count
+    events = (_Input * len(flags))(*(_Input(0, _MouseInput(px, py, 0, f, 0, 0)) for f in flags))
+    if user32.SendInput(len(flags), events, ctypes.sizeof(_Input)) != len(flags):
+        raise ValueError("Windows did not accept the click")
 
 
 # ---- our own window ----
@@ -119,9 +146,16 @@ def _pid(hwnd):
     return pid.value
 
 
+def _front():
+    """The front window. While our own bar is in front, the window that was there before it."""
+    global _last_front
+    _last_front = other_front_window() or _last_front
+    return _last_front if _last_front and user32.IsWindow(_last_front) else None
+
+
 def front_window():
     """Return (title, process file name) of the front window."""
-    hwnd = user32.GetForegroundWindow()
+    hwnd = _front()
     if not hwnd:
         return "", ""
     title = ctypes.create_unicode_buffer(300)
@@ -139,7 +173,7 @@ def front_window():
 
 def _windows_to_read():
     """The front window, plus menus and popups of the same process above it."""
-    front = user32.GetForegroundWindow()
+    front = _front()
     if not front:
         return []
     pid, found = _pid(front), []

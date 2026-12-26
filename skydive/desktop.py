@@ -117,7 +117,7 @@ class Desktop:
         self.stop = threading.Event()       # set: stop now
         self.may_run = threading.Event()    # clear: pause. Use hold() and release()
         self.may_run.set()
-        self.holds = set()                  # why Claude is paused: "talk", "type" or "mouse"
+        self.holds = set()                  # why Claude is paused: "talk" or "type"
         self.holds_lock = threading.Lock()
         self.on_step = lambda step: None    # called before each step
         self.clear_way = nullcontext        # lets our clicks go through our own window
@@ -234,12 +234,18 @@ class Desktop:
                 self.may_run.set()
 
     def check(self):
-        """Call before each physical action. Waits while paused; raises when stopped."""
+        """Call before each physical action. Waits while paused; raises when stopped.
+        Return the seconds of the pause."""
+        started, reasons = time.monotonic(), ", ".join(sorted(self.holds))
         while not self.may_run.wait(0.05):
             if self.stop.is_set():
                 break
+        paused = time.monotonic() - started
+        if paused > 0.3:
+            self.notes.append(f"paused {paused:.1f}s ({reasons})")
         if self.stop.is_set():
             raise Stopped
+        return paused
 
     def _sleep(self, seconds):
         if self.stop.wait(seconds):
@@ -289,12 +295,20 @@ class Desktop:
         self.target = (x, y)
         self.mouse.position = (x, y)
 
+    def _click(self, x, y, button, count):
+        """Click at a point, also while the user moves the mouse."""
+        if windows:
+            windows.click(x, y, button.name, count)
+        else:
+            self.mouse.position = (x, y)
+            self.mouse.click(button, count)
+
     def _locate(self, step):
         """Return screen x, y and the control name (None when only a point was given)."""
         if step.get("name"):
             end = time.monotonic() + float(step.get("timeout", 3))
             while True:
-                self.check()
+                end += self.check()         # a pause does not use up the time
                 found = find_named(self.elements(), step["name"])
                 if found or time.monotonic() > end:
                     break
@@ -319,7 +333,7 @@ class Desktop:
         self._move(x, y)
         time.sleep(0.02)
         with self.clear_way(), self._held(step.get("hold", "")):
-            self.mouse.click(button, int(step.get("count", 1)))
+            self._click(x, y, button, int(step.get("count", 1)))
         self.settle()
 
     def do_move(self, step):
@@ -337,6 +351,7 @@ class Desktop:
                 for i in range(1, 16):
                     self._move(x0 + (x1 - x0) * i // 15, y0 + (y1 - y0) * i // 15)
                     time.sleep(0.012)
+                self.mouse.position = (x1, y1)      # the user can move the mouse meanwhile
             finally:
                 self.mouse.release(mouse.Button.left)
         self.settle()
@@ -346,6 +361,8 @@ class Desktop:
             x, y, _ = self._locate(step)
             self._move(x, y)
         self.check()
+        if self.target:                     # not where the user's pointer is now
+            self.mouse.position = self.target
         n = int(step.get("amount", 5))
         dx, dy = {"down": (0, -n), "up": (0, n), "right": (n, 0), "left": (-n, 0)}[
             step.get("direction", "down")]
@@ -468,32 +485,25 @@ class Takeover:
     """Notices the user's own mouse and keyboard. pynput marks the events that we
     make as injected, so only physical input counts.
 
-    A mouse movement pauses Claude until the mouse is still. A click or a key stops
-    Claude, unless it is in our own window."""
+    A click or a key stops Claude, unless it is in our own window. A mouse movement
+    does nothing: Claude puts the pointer back at the moment of each click."""
 
-    STILL = 1.5   # seconds without a mouse movement before Claude continues
-
-    def __init__(self, desktop, on_takeover, talk_key, on_talk, type_key=None,
-                 on_pause=lambda paused: None):
+    def __init__(self, desktop, on_takeover, talk_key, on_talk, type_key=None):
         self.desktop, self.on_takeover, self.on_talk = desktop, on_takeover, on_talk
-        self.on_pause = on_pause
         self.talk_key = getattr(keyboard.Key, talk_key)
         self.type_key = getattr(keyboard.Key, type_key) if type_key else None
         self.is_ours = windows.is_ours if windows else lambda x, y: False
         self.we_have_focus = windows.we_have_focus if windows else lambda: False
         self.talking = False
         self.active = False       # True while Claude works
-        self.paused = False       # True while the user moves the mouse
-        self.last, self.travel, self.since = None, 0, 0
         self.listeners = [
-            mouse.Listener(on_move=self._moved, on_click=self._clicked),
+            mouse.Listener(on_click=self._clicked),
             keyboard.Listener(on_press=self._pressed, on_release=self._released),
         ]
 
     def start(self):
         for listener in self.listeners:
             listener.start()
-        threading.Thread(target=self._watch, daemon=True, name="takeover").start()
 
     def _answering(self):
         # The user needs their mouse or keyboard to answer a question.
@@ -504,34 +514,6 @@ class Takeover:
             self.active = False
             self.desktop.stop.set()
             self.on_takeover(why)
-
-    def _moved(self, x, y, injected=False):
-        target = self.desktop.target
-        ours = target and abs(x - target[0]) < 4 and abs(y - target[1]) < 4
-        now = time.monotonic()
-        if injected or ours or self.last is None or now - self.since > 0.5:
-            self.travel = 0       # small knocks of the desk do not count
-        else:
-            self.travel += abs(x - self.last[0]) + abs(y - self.last[1])
-        self.last, self.since = (x, y), now
-        if self.travel > 80:
-            self.travel = 0
-            if self.active and not self.paused and not self._answering():
-                self.paused = True
-                self.desktop.hold("mouse")
-                self.on_pause(True)
-
-    def _watch(self):
-        while True:
-            time.sleep(0.1)
-            self._resume_when_still()
-
-    def _resume_when_still(self):
-        still = time.monotonic() - self.since > self.STILL
-        if self.paused and (not self.active or (still and not self.is_ours(*self.last))):
-            self.paused = False
-            self.desktop.release("mouse")
-            self.on_pause(False)
 
     def _clicked(self, x, y, button, pressed, injected=False):
         if pressed and not injected and not self.is_ours(x, y):

@@ -21,22 +21,35 @@ against your plan limits. If you give this app to other people, they must use AP
 
 ## Use
 
+Double-click `start.cmd`, or run:
+
 ```powershell
-.venv\Scripts\python -m skydive                       # voice and text
-.venv\Scripts\python -m skydive --no-voice "Open Notepad and write a haiku"
+.venv\Scripts\python -m skydive
 ```
+
+A bar opens at the top of the screen.
 
 | To do this | Do this |
 |---|---|
-| Talk | Hold F9, speak, release F9 |
-| Correct Claude during a task | Hold F9 and say the correction. Claude holds still while you speak |
-| Stop | Say "stop", move the mouse, click, or press any key |
-| Open a web page | Ask for it. Claude opens the address directly, with no approval box |
-| Change the model or effort | `--model claude-sonnet-5-6 --effort low` |
-| Use a language other than English | `--whisper small` |
+| Type a task | Press F8 in any app, type, press Enter |
+| Talk | Hold F9 while you speak, or select the microphone and select it again when you finish |
+| Correct Claude during a task | Type or say the correction. Claude waits while you do this |
+| Pause | Move the mouse. Claude continues when the mouse is still for 1.5 seconds |
+| Stop | Select the stop button, say "stop", or click or press a key in another app |
+| Allow or refuse a step | Select a button below the question |
+| Move the bar | Drag it |
 
-A label at the top of the screen shows what Claude does. It becomes green with the total time when
-the task is done, and red when the task stops. Claude does not see this label.
+Claude does not see the bar, and its clicks go through the bar. For the same reason, the bar does
+not show in your own screenshots.
+
+Options:
+
+- `"Open Notepad and write a haiku"` after `skydive` does one task and then closes.
+- `--model claude-sonnet-5-6 --effort low` changes the model or the effort.
+- `--whisper small` understands languages other than English.
+- `--type-key f7` and `--talk-key f10` change the keys. `--no-voice` and `--quiet` turn off speech
+  input and spoken replies.
+- `--terminal` shows no window and reads tasks from the terminal.
 
 The app keeps the tasks, steps, times and replies in `logs\runs.log`, on this computer only. It does
 not keep pictures there. Typed text is cut to 40 characters.
@@ -53,9 +66,9 @@ not keep pictures there. Typed text is cut to 40 characters.
 ## Safety
 
 - Claude has no shell or file tools here. It has only the screen, the mouse and the keyboard.
-- A box asks you before a click on a button such as Send, Buy, Delete or Install, before typing in
+- The bar asks you before a click on a button such as Send, Buy, Delete or Install, before typing in
   a terminal, and before Win+R.
-- **These checks are not complete.** For example, Enter can send a chat message without a box, and
+- **These checks are not complete.** For example, Enter can send a chat message without a question, and
   a button with an unusual name is not found. Text on a page can also try to mislead Claude. Watch
   the screen, and close private windows: Claude sees the full main screen.
 

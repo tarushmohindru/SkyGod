@@ -1,0 +1,112 @@
+"""The bar without a real screen: Qt draws it in memory."""
+import os
+import threading
+import time
+
+os.environ["QT_QPA_PLATFORM"] = "offscreen"
+
+import pytest
+
+pytest.importorskip("PySide6")
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
+
+from skydive.window import HINT, Bar
+
+
+class FakeApp:
+    def __init__(self):
+        self.calls = []
+        self.desktop = self
+
+    def __getattr__(self, name):
+        return lambda *args: self.calls.append((name, *args))
+
+
+@pytest.fixture
+def bar():
+    qt = QApplication.instance() or QApplication([])
+    bar = Bar()
+    bar.app = FakeApp()
+    bar.place()
+    bar.show()
+    bar.voice("ready")
+    qt.processEvents()
+    yield bar
+    bar.hide()
+
+
+def commands(bar):
+    return [c for c in bar.app.calls if c[0] not in ("hold", "release")]
+
+
+def test_enter_sends_the_task_and_clears_the_field(bar):
+    assert bar.main.icon == "mic"
+    QTest.keyClicks(bar.field, "  open notepad ")
+    assert bar.main.icon == "send"
+    QTest.keyClick(bar.field, Qt.Key.Key_Return)
+    assert commands(bar) == [("submit", "open notepad")] and bar.field.text() == ""
+    QTest.keyClick(bar.field, Qt.Key.Key_Return)
+    assert len(commands(bar)) == 1
+
+
+def test_button_stops_claude_during_a_task(bar):
+    bar.state("work", "Clicking “Save”")
+    QApplication.processEvents()
+    assert bar.main.icon == "stop"
+    QTest.mouseClick(bar.main, Qt.MouseButton.LeftButton)
+    assert commands(bar) == [("stop_now",)]
+    QTest.keyClicks(bar.field, "the other file")     # a correction
+    assert bar.main.icon == "send"
+
+
+def test_talk_button(bar):
+    QTest.mouseClick(bar.main, Qt.MouseButton.LeftButton)
+    bar.state("listen", "Listening")
+    QApplication.processEvents()
+    QTest.mouseClick(bar.main, Qt.MouseButton.LeftButton)
+    assert commands(bar) == [("talk", True), ("talk", False)]
+    bar.state("idle")
+    bar.voice("off")
+    QApplication.processEvents()
+    assert not bar.main.isEnabled()
+
+
+@pytest.mark.parametrize("button,expected", [("allow", True), ("deny", False), (None, False)])
+def test_question(bar, button, expected):
+    answers, stopped = [], threading.Event()
+    worker = threading.Thread(
+        target=lambda: answers.append(bar.ask("Claude wants to click Delete.", stopped.is_set)))
+    worker.start()
+    end = time.monotonic() + 3
+    while not bar.buttons.isVisible() and time.monotonic() < end:
+        QTest.qWait(10)
+    bar.message("not now", "info", 1)
+    QApplication.processEvents()
+    assert "Delete" in bar.panel.text() and not answers
+    if button:
+        QTest.mouseClick(getattr(bar, button), Qt.MouseButton.LeftButton)
+    else:
+        stopped.set()
+    worker.join(3)
+    QApplication.processEvents()
+    assert answers == [expected] and not bar.buttons.isVisible()
+
+
+def test_focus_pauses_claude_and_escape_continues(bar):
+    bar.start_typing()
+    QApplication.processEvents()
+    assert ("hold", "type") in bar.app.calls
+    QTest.keyClicks(bar.field, "draft")
+    QTest.keyClick(bar.field, Qt.Key.Key_Escape)
+    assert bar.app.calls[-1] == ("release", "type") and bar.field.text() == ""
+
+
+def test_bar_becomes_small_again(bar):
+    small = bar.height()
+    bar.message("A long reply. " * 20, "done", 0.1)
+    QApplication.processEvents()
+    assert bar.height() > small
+    QTest.qWait(300)
+    assert bar.height() == small and bar.field.placeholderText() == HINT

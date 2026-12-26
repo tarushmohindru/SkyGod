@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from skydive.__main__ import App
+from skydive.app import App, Console, explain
 
 
 class ScriptedModel:
@@ -84,7 +84,7 @@ def run(monkeypatch, tmp_path):
         if name.startswith(("CLAUDE", "ANTHROPIC")):
             monkeypatch.delenv(name)
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
-    monkeypatch.setattr("skydive.__main__.LOG_FILE", tmp_path / "logs" / "runs.log")
+    monkeypatch.setattr("skydive.app.LOG_FILE", tmp_path / "logs" / "runs.log")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
     monkeypatch.setenv("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
 
@@ -95,7 +95,7 @@ def run(monkeypatch, tmp_path):
         async def main():
             app = App(argparse.Namespace(
                 task=None, model="claude-opus-5-6", effort="low", talk_key="f9",
-                whisper="", no_voice=True, quiet=True))
+                type_key="f8", whisper="", no_voice=True, quiet=True), Console())
             app.takeover.start = lambda: None   # Linux cannot tell our input from the user's
             done = asyncio.Event()
 
@@ -115,7 +115,6 @@ def run(monkeypatch, tmp_path):
             await asyncio.gather(runner, return_exceptions=True)
             assert done.is_set()
 
-        monkeypatch.setattr(App, "_read_lines", lambda self, lines: None)
         asyncio.run(main())
         return model
     return start
@@ -169,3 +168,11 @@ def test_correction_reaches_the_model_during_a_task(run):
     model = run([call("act", steps=[{"do": "wait", "seconds": 4}]), say("Changed.")], scenario)
     assert "No, the other file" not in json.dumps(model.requests[0])
     assert "No, the other file" in json.dumps(model.requests[1])
+
+
+def test_steps_have_plain_words_for_the_user():
+    assert explain({"do": "open", "url": "youtube.com/feed"}) == "Opening youtube.com"
+    assert explain({"do": "click", "name": "Save"}) == "Clicking “Save”"
+    assert explain({"do": "wait", "name": "Pause"}) == "Waiting for “Pause”"
+    assert explain({"do": "key", "keys": "ctrl+s"}) == "Pressing Ctrl+S"
+    assert explain({"do": "type", "text": "secret"}) == "Typing"

@@ -7,10 +7,6 @@ from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 from ctypes import wintypes
 
-sys.coinit_flags = 0  # multithreaded COM. comtypes reads this when it is imported.
-import comtypes  # noqa: E402
-import comtypes.client  # noqa: E402
-
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 
@@ -35,6 +31,70 @@ CONTROL_TYPES = {
 }
 NAME, CONTROL_TYPE, RECT, ENABLED, OFFSCREEN = 30005, 30003, 30001, 30010, 30022
 TREE_DESCENDANTS = 4
+
+
+user32.WindowFromPoint.argtypes = [wintypes.POINT]
+user32.WindowFromPoint.restype = wintypes.HWND
+user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+user32.IsWindow.argtypes = [wintypes.HWND]
+user32.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
+user32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
+user32.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
+user32.SetWindowLongPtrW.restype = ctypes.c_ssize_t
+user32.SetWindowDisplayAffinity.argtypes = [wintypes.HWND, wintypes.DWORD]
+
+
+def start_com():
+    """Start COM on the calling thread and return comtypes. Do not call it on the main
+    thread: Qt needs another COM mode there, and the first import sets the mode."""
+    sys.coinit_flags = 0  # multithreaded; comtypes reads this when it is imported
+    import comtypes
+    import comtypes.client
+    comtypes.CoInitializeEx(comtypes.COINIT_MULTITHREADED)
+    return comtypes
+
+
+# ---- our own window ----
+def we_have_focus():
+    hwnd = user32.GetForegroundWindow()
+    return bool(hwnd) and _pid(hwnd) == os.getpid()
+
+
+def is_ours(x, y):
+    hwnd = user32.WindowFromPoint(wintypes.POINT(int(x), int(y)))
+    return bool(hwnd) and _pid(hwnd) == os.getpid()
+
+
+def other_front_window():
+    """The handle of the front window, or None when it is our own."""
+    hwnd = user32.GetForegroundWindow()
+    return hwnd if hwnd and _pid(hwnd) != os.getpid() else None
+
+
+def focus(hwnd):
+    if hwnd and user32.IsWindow(hwnd):
+        user32.SetForegroundWindow(hwnd)
+
+
+def hide_from_capture(hwnd):
+    user32.SetWindowDisplayAffinity(hwnd, 0x11)
+
+
+def set_click_through(hwnd, on):
+    style = user32.GetWindowLongPtrW(hwnd, -20) | 0x80000
+    user32.SetWindowLongPtrW(hwnd, -20, style | 0x20 if on else style & ~0x20)
+
+
+def on_hotkey(vk, callback):
+    """Call back each time the key is pressed in any app. Blocks: use a thread. Windows lets
+    a program that receives a hotkey take the focus, which it does not permit otherwise."""
+    if not user32.RegisterHotKey(None, 1, 0x4000, vk):  # no auto-repeat
+        return False
+    message = wintypes.MSG()
+    while user32.GetMessageW(ctypes.byref(message), None, 0, 0) > 0:
+        if message.message == 0x0312:
+            callback()
+    return True
 
 
 def set_dpi_aware():
@@ -111,7 +171,7 @@ class Elements:
         return []
 
     def _start(self):
-        comtypes.CoInitializeEx(comtypes.COINIT_MULTITHREADED)
+        comtypes = start_com()
         module = comtypes.client.GetModule("UIAutomationCore.dll")
         uia = comtypes.client.CreateObject(
             module.CUIAutomation, interface=module.IUIAutomation)
@@ -164,8 +224,7 @@ class Speaker:
 
     def _say(self, text):
         if self.voice is None:
-            comtypes.CoInitializeEx(comtypes.COINIT_MULTITHREADED)
-            self.voice = comtypes.client.CreateObject("SAPI.SpVoice")
+            self.voice = start_com().client.CreateObject("SAPI.SpVoice")
         self.voice.Speak(text, 1 | 2 | 16)  # async, drop earlier speech, plain text
 
     def say(self, text):

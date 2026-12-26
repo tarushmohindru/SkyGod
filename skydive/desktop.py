@@ -7,6 +7,7 @@ import threading
 import time
 import webbrowser
 from collections import deque
+from contextlib import nullcontext
 from urllib.parse import urlsplit
 
 import mss
@@ -114,8 +115,12 @@ class Desktop:
         self.mouse = mouse.Controller()
         self.keyboard = keyboard.Controller()
         self.stop = threading.Event()       # set: stop now
-        self.may_run = threading.Event()    # clear: pause, the user is speaking
+        self.may_run = threading.Event()    # clear: pause. Use hold() and release()
         self.may_run.set()
+        self.holds = set()                  # why Claude is paused: "talk", "type" or "mouse"
+        self.holds_lock = threading.Lock()
+        self.on_step = lambda step: None    # called before each step
+        self.clear_way = nullcontext        # lets our clicks go through our own window
         self.asking = False                 # an approval box is open
         self.answered = 0.0                 # when the last approval box closed
         self.approval_time = 0.0            # seconds spent in approval boxes in this call
@@ -216,6 +221,18 @@ class Desktop:
         return self._jpeg(part)
 
     # ---- safety ----
+    def hold(self, reason):
+        """Pause Claude. It continues when each reason is released."""
+        with self.holds_lock:
+            self.holds.add(reason)
+            self.may_run.clear()
+
+    def release(self, reason):
+        with self.holds_lock:
+            self.holds.discard(reason)
+            if not self.holds:
+                self.may_run.set()
+
     def check(self):
         """Call before each physical action. Waits while paused; raises when stopped."""
         while not self.may_run.wait(0.05):
@@ -301,7 +318,7 @@ class Desktop:
         button = getattr(mouse.Button, step.get("button", "left"))
         self._move(x, y)
         time.sleep(0.02)
-        with self._held(step.get("hold", "")):
+        with self.clear_way(), self._held(step.get("hold", "")):
             self.mouse.click(button, int(step.get("count", 1)))
         self.settle()
 
@@ -314,13 +331,14 @@ class Desktop:
         x0, y0 = self._to_screen(step["at"])
         x1, y1 = self._to_screen(step["to"])
         self._move(x0, y0)
-        self.mouse.press(mouse.Button.left)
-        try:
-            for i in range(1, 16):
-                self._move(x0 + (x1 - x0) * i // 15, y0 + (y1 - y0) * i // 15)
-                time.sleep(0.012)
-        finally:
-            self.mouse.release(mouse.Button.left)
+        with self.clear_way():
+            self.mouse.press(mouse.Button.left)
+            try:
+                for i in range(1, 16):
+                    self._move(x0 + (x1 - x0) * i // 15, y0 + (y1 - y0) * i // 15)
+                    time.sleep(0.012)
+            finally:
+                self.mouse.release(mouse.Button.left)
         self.settle()
 
     def do_scroll(self, step):
@@ -331,7 +349,8 @@ class Desktop:
         n = int(step.get("amount", 5))
         dx, dy = {"down": (0, -n), "up": (0, n), "right": (n, 0), "left": (-n, 0)}[
             step.get("direction", "down")]
-        self.mouse.scroll(dx, dy)
+        with self.clear_way():
+            self.mouse.scroll(dx, dy)
         self.settle()
 
     def do_type(self, step):
@@ -424,6 +443,7 @@ class Desktop:
                 if not handler:
                     raise StepError(f"Unknown step: {kind!r}")
                 self.check()
+                self.on_step(step)
                 # When the next step waits for a control, that wait is the better check.
                 after = steps[number] if number < len(steps) else {}
                 self.next_waits = after.get("do") == "wait" and bool(after.get("name"))
@@ -446,13 +466,24 @@ class Desktop:
 
 class Takeover:
     """Notices the user's own mouse and keyboard. pynput marks the events that we
-    make as injected, so only physical input counts."""
+    make as injected, so only physical input counts.
 
-    def __init__(self, desktop, on_takeover, talk_key, on_talk):
+    A mouse movement pauses Claude until the mouse is still. A click or a key stops
+    Claude, unless it is in our own window."""
+
+    STILL = 1.5   # seconds without a mouse movement before Claude continues
+
+    def __init__(self, desktop, on_takeover, talk_key, on_talk, type_key=None,
+                 on_pause=lambda paused: None):
         self.desktop, self.on_takeover, self.on_talk = desktop, on_takeover, on_talk
+        self.on_pause = on_pause
         self.talk_key = getattr(keyboard.Key, talk_key)
+        self.type_key = getattr(keyboard.Key, type_key) if type_key else None
+        self.is_ours = windows.is_ours if windows else lambda x, y: False
+        self.we_have_focus = windows.we_have_focus if windows else lambda: False
         self.talking = False
         self.active = False       # True while Claude works
+        self.paused = False       # True while the user moves the mouse
         self.last, self.travel, self.since = None, 0, 0
         self.listeners = [
             mouse.Listener(on_move=self._moved, on_click=self._clicked),
@@ -462,11 +493,14 @@ class Takeover:
     def start(self):
         for listener in self.listeners:
             listener.start()
+        threading.Thread(target=self._watch, daemon=True, name="takeover").start()
+
+    def _answering(self):
+        # The user needs their mouse or keyboard to answer a question.
+        return self.desktop.asking or time.monotonic() - self.desktop.answered < 1
 
     def _take(self, why):
-        # The user needs their mouse or keyboard to answer an approval box.
-        answering = self.desktop.asking or time.monotonic() - self.desktop.answered < 1
-        if self.active and not answering:
+        if self.active and not self._answering():
             self.active = False
             self.desktop.stop.set()
             self.on_takeover(why)
@@ -482,20 +516,35 @@ class Takeover:
         self.last, self.since = (x, y), now
         if self.travel > 80:
             self.travel = 0
-            self._take("you moved the mouse")
+            if self.active and not self.paused and not self._answering():
+                self.paused = True
+                self.desktop.hold("mouse")
+                self.on_pause(True)
+
+    def _watch(self):
+        while True:
+            time.sleep(0.1)
+            self._resume_when_still()
+
+    def _resume_when_still(self):
+        still = time.monotonic() - self.since > self.STILL
+        if self.paused and (not self.active or (still and not self.is_ours(*self.last))):
+            self.paused = False
+            self.desktop.release("mouse")
+            self.on_pause(False)
 
     def _clicked(self, x, y, button, pressed, injected=False):
-        if pressed and not injected:
+        if pressed and not injected and not self.is_ours(x, y):
             self._take("you clicked")
 
     def _pressed(self, key, injected=False):
-        if injected:
+        if injected or key == self.type_key:
             return
         if key == self.talk_key:
             if not self.talking:
                 self.talking = True
                 self.on_talk(True)
-        else:
+        elif not self.we_have_focus():
             self._take("you pressed a key")
 
     def _released(self, key, injected=False):

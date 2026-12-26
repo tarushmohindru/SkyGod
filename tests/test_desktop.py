@@ -228,12 +228,12 @@ def test_stop_interrupts_typing(window):
 
 def test_pause_holds_actions(window):
     desktop = make(window)
-    desktop.may_run.clear()
+    desktop.hold("talk")
     worker = threading.Thread(target=desktop.act, args=([{"do": "click", "name": "Save"}],))
     worker.start()
     time.sleep(0.5)
     assert window.lines.empty()
-    desktop.may_run.set()
+    desktop.release("talk")
     worker.join(5)
     assert window.lines.get(timeout=2) == "clicked"
 
@@ -253,9 +253,47 @@ def test_takeover_ignores_our_own_and_small_moves():
     takeover._pressed(keyboard.Key.enter)
     assert not reasons
     desktop.asking = False
+    takeover._clicked(520, 520, None, True)
+    assert reasons == ["you clicked"] and desktop.stop.is_set()
+
+
+def test_mouse_movement_pauses_until_the_mouse_is_still():
+    desktop, pauses = make(), []
+    takeover = Takeover(desktop, lambda why: pytest.fail(why), "f9", None,
+                        on_pause=pauses.append)
+    takeover.active = True
     for i in range(10):
         takeover._moved(520 + i * 20, 520)
-    assert reasons == ["you moved the mouse"] and desktop.stop.is_set()
+    assert pauses == [True] and not desktop.may_run.is_set()
+    takeover._resume_when_still()
+    assert pauses == [True]
+    takeover.since -= 2
+    takeover.is_ours = lambda x, y: True      # the pointer is on our window
+    takeover._resume_when_still()
+    assert pauses == [True]
+    takeover.is_ours = lambda x, y: False
+    takeover._resume_when_still()
+    assert pauses == [True, False] and desktop.may_run.is_set() and not desktop.stop.is_set()
+
+
+def test_input_in_our_own_window_does_not_stop_claude():
+    desktop = make()
+    takeover = Takeover(desktop, lambda why: pytest.fail(why), "f9", None, type_key="f8")
+    takeover.active = True
+    takeover._pressed(keyboard.Key.f8)
+    takeover.is_ours, takeover.we_have_focus = lambda x, y: True, lambda: True
+    takeover._clicked(5, 5, None, True)
+    takeover._pressed(keyboard.Key.enter)
+
+
+def test_two_reasons_to_pause():
+    desktop = make()
+    desktop.hold("talk")
+    desktop.hold("mouse")
+    desktop.release("mouse")
+    assert not desktop.may_run.is_set()
+    desktop.release("talk")
+    assert desktop.may_run.is_set()
 
 
 def test_names_and_keys():

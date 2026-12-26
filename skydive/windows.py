@@ -80,6 +80,13 @@ def hide_from_capture(hwnd):
     user32.SetWindowDisplayAffinity(hwnd, 0x11)
 
 
+def animations_on():
+    """False when the user turned off animation effects in the Windows settings."""
+    value = wintypes.BOOL(True)
+    user32.SystemParametersInfoW(0x1042, 0, ctypes.byref(value), 0)
+    return bool(value.value)
+
+
 def set_click_through(hwnd, on):
     style = user32.GetWindowLongPtrW(hwnd, -20) | 0x80000
     user32.SetWindowLongPtrW(hwnd, -20, style | 0x20 if on else style & ~0x20)

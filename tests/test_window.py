@@ -12,7 +12,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
-from skydive.window import HINT, Bar
+from skydive.window import HINT, WIDE, Bar
 
 
 class FakeApp:
@@ -104,9 +104,30 @@ def test_focus_pauses_claude_and_escape_continues(bar):
 
 
 def test_bar_becomes_small_again(bar):
+    QTest.qWait(300)
     small = bar.height()
     bar.message("A long reply. " * 20, "done", 0.1)
     QApplication.processEvents()
     assert bar.height() > small
-    QTest.qWait(300)
-    assert bar.height() == small and bar.field.placeholderText() == HINT
+    QTest.qWait(500)
+    assert bar.height() == small and bar.field.placeholderText().startswith(HINT)
+
+
+def test_width_follows_the_text_and_does_not_go_in_and_out(bar):
+    bar.isActiveWindow = lambda: False
+    widths = []
+    for text in ("Looking", "Clicking “Save the changes”", "Looking", "Clicking “" + "x" * 90):
+        bar.state("work", text)
+        QTest.qWait(260)
+        widths.append(bar.card.width())
+    assert widths[0] < widths[1] == widths[2] < widths[3] == WIDE
+    assert bar.field.placeholderText().endswith("…")
+    assert bar.card.geometry().center().x() == bar.rect().center().x()
+
+
+@pytest.mark.parametrize("kind", ["idle", "work", "listen", "pause", "ask"])
+def test_each_state_can_be_drawn(bar, kind, capfd):
+    bar.state(kind, "Text")
+    QTest.qWait(50)
+    empty = bar.grab().toImage().pixelColor(0, 0).alpha()
+    assert empty == 0 and "Error" not in capfd.readouterr().err

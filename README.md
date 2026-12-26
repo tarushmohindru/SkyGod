@@ -38,6 +38,10 @@ A bar opens at the top of the screen.
 | Stop | Select the stop button, say "stop", or click or press a key in another app |
 | Allow or refuse a step | Select a button below the question |
 | Move the bar | Drag it |
+| Close the app | Put the mouse on the bar and select the cross |
+
+The bar is small when it waits, and it grows for text, replies and questions. A blue light on its edge
+shows that Claude works. A yellow edge shows that Claude waits for you.
 
 Claude does not see the bar, and its clicks go through the bar. For the same reason, the bar does
 not show in your own screenshots.

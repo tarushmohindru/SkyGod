@@ -7,71 +7,47 @@ import threading
 import time
 from contextlib import contextmanager
 
-from PySide6.QtCore import QObject, QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import (QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen,
-                           QRadialGradient)
+from PySide6.QtCore import (QEasingCurve, QObject, QPointF, QRectF, QSizeF, Qt, QTimer,
+                            QVariantAnimation, Signal)
+from PySide6.QtGui import (QColor, QFont, QFontMetrics, QLinearGradient, QPainter, QPainterPath,
+                           QPen, QRadialGradient)
 from PySide6.QtWidgets import (QAbstractButton, QApplication, QHBoxLayout, QLabel, QLineEdit,
                                QPushButton, QVBoxLayout, QWidget)
 
 from .app import App
 from .desktop import windows
 
-WIDTH = 480
-CARD, LINE, TEXT, SOFT = "#22211f", "#4a4844", "#f5f3ee", "#a8a49b"
-STATE_COLOURS = {"idle": "#8f8b82", "work": "#e08a5f", "listen": "#5aa9e6",
-                 "pause": "#c9a94d", "ask": "#f0b429"}
-MESSAGE_COLOURS = {"info": SOFT, "done": TEXT, "stop": "#f19a8e", "ask": TEXT}
-HINT = "Ask Claude to do something"
+WIDE, NARROW, HEIGHT = 400, 168, 40     # the capsule fits its text between these widths
+SHADOW = 22                             # free space around the capsule
+CARD, TEXT, SOFT = "#17181b", "#f3f4f6", "#9b9ea8"
+ICE, AMBER = "#8ecbff", "#ffc56e"
+MESSAGE_COLOURS = {"info": SOFT, "done": "#d9dbe0", "stop": "#ff9f96", "ask": "#d9dbe0"}
+HINT = "Ask Claude"
 
 STYLE = f"""
-QLineEdit {{ background: transparent; border: none; color: {TEXT};
-             selection-background-color: #a85f3c; placeholder-text-color: {SOFT}; }}
+QLineEdit {{ background: transparent; border: none; padding: 0; color: {TEXT};
+             selection-background-color: #3d6f99; placeholder-text-color: {SOFT}; }}
 QLineEdit[busy="true"] {{ placeholder-text-color: {TEXT}; }}
 QLabel {{ background: transparent; }}
-QPushButton {{ border: 1px solid {LINE}; border-radius: 15px; padding: 0 16px; min-height: 28px;
-               color: {TEXT}; background: transparent; }}
-QPushButton:hover {{ background: #33312e; }}
-QPushButton:focus {{ border-color: {TEXT}; }}
-QPushButton#allow {{ background: {TEXT}; color: {CARD}; border-color: {TEXT}; }}
+QLabel#key {{ color: {SOFT}; background: rgba(255, 255, 255, 18); border-radius: 5px;
+              padding: 2px 6px; }}
+QPushButton {{ border: 1px solid transparent; border-radius: 14px; padding: 0 14px;
+               min-height: 26px; color: {TEXT}; background: rgba(255, 255, 255, 24); }}
+QPushButton:hover {{ background: rgba(255, 255, 255, 40); }}
+QPushButton#allow {{ background: {TEXT}; color: {CARD}; }}
 QPushButton#allow:hover {{ background: #ffffff; }}
-QPushButton#allow:focus {{ border-color: {STATE_COLOURS["ask"]}; }}
+QPushButton:focus {{ border-color: {ICE}; }}
+QToolTip {{ color: {TEXT}; background: {CARD}; border: 1px solid #34363c; padding: 3px 6px; }}
 """
 
 
-class Orb(QWidget):
-    """A small light that shows the state. It moves only while something happens."""
-
-    def __init__(self):
-        super().__init__()
-        self.setFixedSize(26, 26)
-        self.kind = "idle"
-        self.timer = QTimer(self, interval=40, timeout=self.update)
-
-    def set_kind(self, kind):
-        self.kind = kind
-        if kind in ("work", "listen", "ask"):
-            self.timer.start()
-        else:
-            self.timer.stop()
-        self.update()
-
-    def paintEvent(self, _):
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(Qt.PenStyle.NoPen)
-        colour, centre = QColor(STATE_COLOURS[self.kind]), QPointF(13, 13)
-        if self.timer.isActive():
-            speed = 5 if self.kind == "listen" else 3
-            pulse = (math.sin(time.monotonic() * speed) + 1) / 2
-            glow = QColor(colour)
-            glow.setAlpha(int(40 + 50 * pulse))
-            painter.setBrush(glow)
-            painter.drawEllipse(centre, 9 + 3.5 * pulse, 9 + 3.5 * pulse)
-        light = QRadialGradient(QPointF(10.5, 10), 11)
-        light.setColorAt(0, colour.lighter(150))
-        light.setColorAt(1, colour)
-        painter.setBrush(light)
-        painter.drawEllipse(centre, 7.5, 7.5)
+def font(pixels, weight=QFont.Weight.Normal):
+    result = QFont()
+    result.setFamilies(["Segoe UI Variable Text", "Segoe UI", "Inter"])
+    result.setPixelSize(pixels)
+    result.setWeight(weight)
+    result.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
+    return result
 
 
 class RoundButton(QAbstractButton):
@@ -80,7 +56,7 @@ class RoundButton(QAbstractButton):
     LABELS = {"mic": "Talk", "wave": "Finish talking", "send": "Send", "stop": "Stop Claude",
               "close": "Close the app"}
 
-    def __init__(self, icon, clicked, size=32):
+    def __init__(self, icon, clicked, size=28):
         super().__init__()
         self.setFixedSize(size, size)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -104,37 +80,41 @@ class RoundButton(QAbstractButton):
     def paintEvent(self, _):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        c, solid = self.width() / 2, self.icon in ("send", "stop")
-        painter.setPen(QPen(QColor(TEXT), 1.5) if self.hasFocus() else Qt.PenStyle.NoPen)
-        if solid:
-            painter.setBrush(QColor("#ffffff" if self.underMouse() else TEXT))
+        c, over = self.width() / 2, self.underMouse() and self.isEnabled()
+        if self.icon == "send":
+            back = QColor("#ffffff" if over else TEXT)
         else:
-            painter.setBrush(QColor("#3a3835") if self.underMouse() else Qt.BrushStyle.NoBrush)
+            back = QColor(255, 255, 255, (24 if self.icon == "stop" else 0) + (22 if over else 0))
+        painter.setPen(QPen(QColor(ICE), 1.5) if self.hasFocus() else Qt.PenStyle.NoPen)
+        painter.setBrush(back)
         painter.drawEllipse(QRectF(1, 1, 2 * c - 2, 2 * c - 2))
-        ink = QColor(CARD if solid else SOFT if self.icon == "close" else TEXT)
+        ink = QColor({"send": CARD, "close": TEXT if over else SOFT}.get(self.icon, TEXT))
         if not self.isEnabled():
-            ink.setAlpha(80)
-        painter.setPen(QPen(ink, 1.9, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
+            ink.setAlpha(70)
+        painter.setPen(QPen(ink, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
                             Qt.PenJoinStyle.RoundJoin))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         if self.icon == "stop":
+            painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(ink)
-            painter.drawRoundedRect(QRectF(c - 4, c - 4, 8, 8), 1, 1)
+            painter.drawRoundedRect(QRectF(c - 4, c - 4, 8, 8), 2, 2)
         elif self.icon == "send":
-            painter.drawPolyline([QPointF(c - 5, c - 1), QPointF(c, c - 6), QPointF(c + 5, c - 1)])
-            painter.drawLine(QPointF(c, c - 6), QPointF(c, c + 6))
+            painter.drawPolyline([QPointF(c - 4, c - 1), QPointF(c, c - 5), QPointF(c + 4, c - 1)])
+            painter.drawLine(QPointF(c, c - 5), QPointF(c, c + 5))
         elif self.icon == "close":
-            painter.drawLine(QPointF(c - 4, c - 4), QPointF(c + 4, c + 4))
-            painter.drawLine(QPointF(c + 4, c - 4), QPointF(c - 4, c + 4))
+            painter.drawLine(QPointF(c - 3.5, c - 3.5), QPointF(c + 3.5, c + 3.5))
+            painter.drawLine(QPointF(c + 3.5, c - 3.5), QPointF(c - 3.5, c + 3.5))
         elif self.icon == "wave":
-            for x, h in ((-6, 3), (-2, 7), (2, 5), (6, 2)):
+            painter.setPen(QPen(QColor(ICE), 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            for i, x in enumerate((-6, -2, 2, 6)):
+                h = 3.8 + 2.4 * math.sin(time.monotonic() * 7 + i * 1.7)
                 painter.drawLine(QPointF(c + x, c - h), QPointF(c + x, c + h))
         else:
-            painter.drawRoundedRect(QRectF(c - 3, c - 8, 6, 10), 3, 3)
-            cup = QPainterPath(QPointF(c - 6, c - 1))
-            cup.arcTo(QRectF(c - 6, c - 7, 12, 12), 180, 180)
+            painter.drawRoundedRect(QRectF(c - 2.5, c - 7, 5, 9), 2.5, 2.5)
+            cup = QPainterPath(QPointF(c - 5, c - 0.5))
+            cup.arcTo(QRectF(c - 5, c - 5.5, 10, 10), 180, 180)
             painter.drawPath(cup)
-            painter.drawLine(QPointF(c, c + 5), QPointF(c, c + 8))
+            painter.drawLine(QPointF(c, c + 4.5), QPointF(c, c + 7))
 
 
 class Signals(QObject):
@@ -149,57 +129,76 @@ class Signals(QObject):
 
 
 class Bar(QWidget):
-    def __init__(self, one_task=False):
+    def __init__(self, one_task=False, type_key="F8", talk_key="F9"):
         super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.Tool
                          | Qt.WindowType.WindowStaysOnTopHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setWindowTitle("Skydive clone")
         self.setStyleSheet(STYLE)
+        self.talk_key = talk_key
         self.app = None                     # set when the agent is ready
         self.kind, self.voice_state = "idle", "loading"
         self.previous = None                # the window that had the focus before ours
         self.answer, self.answer_ready = False, threading.Event()
         self.handle = None
 
-        font = QFont()
-        font.setFamilies(["Segoe UI Variable Text", "Segoe UI", "Inter"])
-        font.setPixelSize(15)
-        self.setFont(font)
-        self.orb = Orb()
-        self.field = QLineEdit(font=font)
+        self.setFont(font(14))
+        self.field = QLineEdit(font=font(14))
         self.field.setAccessibleName("Task or correction for Claude")
         self.field.returnPressed.connect(self.send)
         self.field.textChanged.connect(self.refresh)
+        self.key = QLabel(type_key, objectName="key", font=font(11, QFont.Weight.Medium))
         self.main = RoundButton("mic", self.main_clicked)
-        self.close_button = RoundButton("close", self.quit, 26)
-        self.panel = QLabel(font=font, wordWrap=True)
+        self.close_button = RoundButton("close", self.quit, 24)
+        self.panel = QLabel(font=font(13), wordWrap=True)
         self.panel.setTextFormat(Qt.TextFormat.PlainText)
-        self.panel.setContentsMargins(36, 0, 12, 8)
+        self.panel.setFixedWidth(WIDE - 36)
         self.allow = QPushButton("Allow", objectName="allow", clicked=lambda: self.reply(True))
         self.deny = QPushButton("Do not allow", clicked=lambda: self.reply(False))
-        for button in (self.allow, self.deny):
-            button.setFont(font)
-        self.buttons = QWidget()
+        self.allow.setFont(font(13, QFont.Weight.DemiBold))
+        self.deny.setFont(font(13))
 
+        # The window keeps its size. The capsule changes its size inside it, which is smooth.
+        self.card = QWidget(self)
+        self.content = QWidget(self.card)
         row = QHBoxLayout()
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(8)
-        for widget in (self.orb, self.field, self.main, self.close_button):
+        row.setContentsMargins(16, 0, 6, 0)      # the field adds 2 of its own
+        row.setSpacing(6)
+        for widget in (self.field, self.key, self.close_button, self.main):
             row.addWidget(widget)
+        row.setAlignment(self.key, Qt.AlignmentFlag.AlignVCenter)
+        self.buttons = QWidget()
         choices = QHBoxLayout(self.buttons)
-        choices.setContentsMargins(36, 0, 12, 8)
+        choices.setContentsMargins(18, 0, 18, 14)
+        choices.setSpacing(8)
         choices.addWidget(self.allow)
         choices.addWidget(self.deny)
         choices.addStretch()
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 9, 10, 9)
-        layout.setSpacing(8)
-        layout.addLayout(row)
-        layout.addWidget(self.panel)
+        self.panel_row = QWidget()
+        panel_layout = QHBoxLayout(self.panel_row)
+        panel_layout.setContentsMargins(18, 0, 18, 14)
+        panel_layout.addWidget(self.panel)
+        layout = QVBoxLayout(self.content)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        first = QWidget()
+        first.setLayout(row)
+        first.setFixedHeight(HEIGHT)
+        layout.addWidget(first)
+        layout.addWidget(self.panel_row)
         layout.addWidget(self.buttons)
-        self.panel.hide()
+        layout.addStretch()
+        self.panel_row.hide()
         self.buttons.hide()
-        self.setFixedWidth(WIDTH)
+        self.close_button.hide()
+
+        self.size_now = self.size_wanted = QSizeF(NARROW, HEIGHT)
+        self.motion = QVariantAnimation(self, duration=220)
+        self.motion.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self.motion.valueChanged.connect(self.set_size)
+        self.motion.finished.connect(self.trim)
+        self.light = QTimer(self, interval=33, timeout=self.animate)
+        self.setFixedSize(WIDE + 2 * SHADOW, HEIGHT + 2 * SHADOW)
 
         self.hide_panel = QTimer(self, singleShot=True, timeout=self.clear_panel)
         self.signals = Signals()
@@ -209,7 +208,7 @@ class Bar(QWidget):
         self.signals.question.connect(self.set_question)
         self.signals.answered.connect(self.end_question)
         self.signals.typing.connect(self.start_typing)
-        self.status = ""
+        self.status, self.text, self.widest = "", "", 0
         self.refresh()
         if one_task:                        # do not take the focus from the user's app
             self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
@@ -254,8 +253,10 @@ class Bar(QWidget):
     def set_state(self, kind, text):
         started = kind == "work" and self.kind == "idle"
         self.kind, self.status = kind, text
-        self.orb.set_kind(kind)
+        moving = kind == "listen" or (kind == "work" and (not windows or windows.animations_on()))
+        (self.light.start if moving else self.light.stop)()
         if started:
+            self.widest = 0
             self.clear_panel()
         if started and not self.field.text():
             self.give_back_focus()          # Claude's keys must go to the app, not to the bar
@@ -276,20 +277,19 @@ class Bar(QWidget):
         self.hide_panel.stop()
         self.panel.setStyleSheet(f"color: {MESSAGE_COLOURS[kind]}")
         self.panel.setText(text if len(text) < 700 else text[:699] + "…")
-        self.panel.show()
-        self.fit()
+        self.panel_row.show()
+        self.refresh()
 
     def clear_panel(self):
         if self.buttons.isVisible():
             return
-        if self.panel.isVisible() and self.underMouse() and self.kind == "idle":
+        if self.panel_row.isVisible() and self.underMouse() and self.kind == "idle":
             self.hide_panel.start(3000)     # the user can still be reading it
             return
-        self.panel.hide()
+        self.panel_row.hide()
         if self.kind == "idle":
             self.status = ""
-            self.refresh()
-        self.fit()
+        self.refresh()
 
     def set_question(self, question):
         self.show_panel(question, "ask")
@@ -312,28 +312,83 @@ class Bar(QWidget):
             self.main.set_icon(icon)
         self.main.setEnabled(icon != "mic" or self.voice_state == "ready")
         if icon == "mic":
-            self.main.setToolTip({"ready": "Talk", "loading": "Voice is loading",
+            self.main.setToolTip({"ready": f"Talk (or hold {self.talk_key})", "loading": "Voice is loading",
                                   "off": "Voice is off"}[self.voice_state])
-        text = self.status or HINT
-        if self.kind == "work" and self.isActiveWindow():
+        focus, idle = self.isActiveWindow(), self.kind == "idle"
+        near = focus or self.underMouse()
+        self.close_button.setVisible(near)
+        self.key.setVisible(idle and not near and not self.panel_row.isVisible())
+        text = self.status or (f"{HINT} to do something" if focus else HINT)
+        if self.kind == "work" and focus:
             text = "Paused. Type a correction, or press Esc"
-        busy = self.kind != "idle"
-        if self.field.property("busy") != busy:
-            self.field.setProperty("busy", busy)
+        if self.field.property("busy") == idle or self.field.property("busy") is None:
+            self.field.setProperty("busy", not idle)
             self.field.style().polish(self.field)
-        metrics = QFontMetrics(self.field.font())
-        self.field.setPlaceholderText(
-            metrics.elidedText(text, Qt.TextElideMode.ElideRight, self.field.width() - 12))
+        self.text = text
+        self.fit()
 
     def fit(self):
-        self.layout().activate()
-        self.setFixedHeight(self.layout().heightForWidth(WIDTH)
-                            if self.layout().hasHeightForWidth() else self.sizeHint().height())
+        """Give the capsule the size of its content."""
+        metrics = QFontMetrics(self.field.font())
+        others = 18 + 6 + sum(w.sizeHint().width() if w is self.key else w.width()
+                              for w in (self.key, self.close_button, self.main)
+                              if not w.isHidden())
+        others += 6 * sum(not w.isHidden() for w in (self.key, self.close_button, self.main))
+        width = others + metrics.horizontalAdvance(self.text) + 14
+        if self.isActiveWindow() or self.field.text() or not self.panel_row.isHidden():
+            width = WIDE
+        elif self.kind != "idle":
+            width = self.widest = max(width, self.widest)   # do not go in and out at each step
+        width = min(max(width, NARROW), WIDE)
+        height = HEIGHT
+        if not self.panel_row.isHidden():
+            height += self.panel.heightForWidth(self.panel.width()) + 14
+        if not self.buttons.isHidden():
+            height += self.buttons.sizeHint().height()
+        self.field.setPlaceholderText(metrics.elidedText(
+            self.text, Qt.TextElideMode.ElideRight, int(width - others - 6)))
+        wanted = QSizeF(width, height)
+        if wanted == self.size_wanted and self.isVisible():
+            return
+        self.size_wanted = wanted
+        self.motion.stop()
+        self.setFixedHeight(int(max(height, self.size_now.height())) + 2 * SHADOW)
+        self.set_size(self.size_now)        # the content gets its full height before the motion
+        if self.isVisible() and (not windows or windows.animations_on()):
+            self.motion.setStartValue(self.size_now)
+            self.motion.setEndValue(wanted)
+            self.motion.start()
+        else:
+            self.set_size(wanted)
+            self.trim()
+
+    def set_size(self, size):
+        self.size_now = size
+        width, height = round(size.width()), round(size.height())
+        self.card.setGeometry((self.width() - width) // 2, SHADOW, width, height)
+        self.content.setGeometry(0, 0, width, max(height, int(self.size_wanted.height())))
+        self.update()
+
+    def trim(self):
+        self.setFixedHeight(int(self.size_wanted.height()) + 2 * SHADOW)
 
     def place(self):
         area = QApplication.primaryScreen().availableGeometry()
-        self.fit()
-        self.move(area.x() + (area.width() - WIDTH) // 2, area.y() + 10)
+        self.refresh()
+        self.move(area.x() + (area.width() - self.width()) // 2, area.y() + 12 - SHADOW)
+
+    def animate(self):
+        self.update()
+        if self.main.icon == "wave":
+            self.main.update()
+
+    def enterEvent(self, event):
+        super().enterEvent(event)
+        self.refresh()
+
+    def leaveEvent(self, event):
+        super().leaveEvent(event)
+        self.refresh()
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -345,9 +400,46 @@ class Bar(QWidget):
     def paintEvent(self, _):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(QPen(QColor(LINE), 1))
+        card, radius = QRectF(self.card.geometry()), HEIGHT / 2
+        painter.setPen(Qt.PenStyle.NoPen)
+        for i in range(SHADOW - 4):         # many faint layers make a soft shadow
+            painter.setBrush(QColor(0, 0, 0, 1 + i // 3))
+            grow = SHADOW - 6 - i
+            painter.drawRoundedRect(card.adjusted(-grow, 4 - grow, grow, 4 + grow),
+                                    radius + grow, radius + grow)
         painter.setBrush(QColor(CARD))
-        painter.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 25, 25)
+        painter.drawRoundedRect(card, radius, radius)
+        edge = QPainterPath()
+        edge.addRoundedRect(card.adjusted(0.5, 0.5, -0.5, -0.5), radius - 0.5, radius - 0.5)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        shine = QLinearGradient(card.topLeft(), card.bottomLeft())
+        shine.setColorAt(0, QColor(255, 255, 255, 58))
+        shine.setColorAt(1, QColor(255, 255, 255, 20))
+        painter.setPen(QPen(shine, 1))
+        painter.drawPath(edge)
+        if self.kind == "work" and self.light.isActive():
+            self.paint_light(painter, edge)
+        elif self.kind != "idle":
+            colour = QColor(AMBER if self.kind in ("ask", "pause") else ICE)
+            if self.kind == "listen":
+                colour.setAlpha(int(150 + 80 * math.sin(time.monotonic() * 4)))
+            elif self.kind == "pause":
+                colour.setAlpha(110)
+            painter.setPen(QPen(colour, 1.3))
+            painter.drawPath(edge)
+
+    @staticmethod
+    def paint_light(painter, edge):
+        """A light that goes around the edge while Claude works."""
+        spot = edge.pointAtPercent(time.monotonic() / 2.4 % 1)
+        for size, strength in ((9, 28), (5, 50), (1.8, 255)):
+            glow = QRadialGradient(spot, 110)
+            for place, part in ((0, 1), (0.35, 0.55), (1, 0)):
+                colour = QColor(ICE)
+                colour.setAlpha(int(strength * part))
+                glow.setColorAt(place, colour)
+            painter.setPen(QPen(glow, size))
+            painter.drawPath(edge)
 
     # ---- the user ----
     def send(self):
@@ -430,7 +522,8 @@ def run_with_window(args):
     """Qt has the main thread. The agent runs on its own thread."""
     qt = QApplication([])
     qt.setQuitOnLastWindowClosed(False)
-    bar = Bar(one_task=bool(args.task))
+    bar = Bar(one_task=bool(args.task), type_key=args.type_key.upper(),
+              talk_key=args.talk_key.upper())
     bar.signals.finished.connect(lambda: qt.exit(0))  # quit() would first ask the bar to close
 
     async def agent():
@@ -459,10 +552,6 @@ def run_with_window(args):
     bar.show()
     if not args.task:
         bar.start_typing()
-        keys = f"{args.type_key.upper()} opens this bar from any app."
-        if not args.no_voice:
-            keys += f" Hold {args.talk_key.upper()} to talk."
-        bar.message(keys, "info", 10)
     threading.Thread(target=work, daemon=True, name="agent").start()
     if windows:
         threading.Thread(target=hotkey, daemon=True, name="hotkey").start()

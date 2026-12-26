@@ -9,10 +9,11 @@ import pytest
 
 pytest.importorskip("PySide6")
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QFont, QFontInfo
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
-from skydive.window import HINT, WIDE, Bar
+from skydive.window import HINT, WIDE, Bar, font
 
 
 class FakeApp:
@@ -150,3 +151,9 @@ def test_usage_panel(bar):
     QTest.keyClick(bar.field, Qt.Key.Key_Escape)
     QTest.qWait(500)
     assert not bar.is_open and bar.height() == small
+
+
+def test_our_own_font_is_used(bar):
+    for weight in (QFont.Weight.Normal, QFont.Weight.Medium, QFont.Weight.DemiBold):
+        assert QFontInfo(font(14, weight)).family().startswith("Geist")
+    assert QFontInfo(bar.field.font()).family() == QFontInfo(bar.panel.font()).family() == "Geist"

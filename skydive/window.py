@@ -6,11 +6,13 @@ import sys
 import threading
 import time
 from contextlib import contextmanager
+from functools import lru_cache
+from pathlib import Path
 
 from PySide6.QtCore import (QEasingCurve, QObject, QPointF, QRectF, QSizeF, Qt, QTimer,
                             QVariantAnimation, Signal)
-from PySide6.QtGui import (QColor, QFont, QFontMetrics, QLinearGradient, QPainter, QPainterPath,
-                           QPen, QRadialGradient)
+from PySide6.QtGui import (QColor, QFont, QFontDatabase, QFontMetrics, QLinearGradient, QPainter,
+                           QPainterPath, QPen, QRadialGradient)
 from PySide6.QtWidgets import (QAbstractButton, QApplication, QHBoxLayout, QLabel, QLineEdit,
                                QPushButton, QVBoxLayout, QWidget)
 
@@ -41,12 +43,23 @@ QToolTip {{ color: {TEXT}; background: {CARD}; border: 1px solid #34363c; paddin
 """
 
 
+@lru_cache
+def load_fonts():
+    """Load Geist, which comes with the app, so that the bar looks the same on each computer."""
+    for file in (Path(__file__).parent / "fonts").glob("*.ttf"):
+        QFontDatabase.addApplicationFont(str(file))
+
+
 def font(pixels, weight=QFont.Weight.Normal):
+    load_fonts()
     result = QFont()
-    result.setFamilies(["Segoe UI Variable Text", "Segoe UI", "Inter"])
+    result.setFamilies(["Geist", "Segoe UI Variable Text", "Segoe UI"])
     result.setPixelSize(pixels)
     result.setWeight(weight)
-    result.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
+    sharp = QApplication.primaryScreen().devicePixelRatio() >= 1.5
+    # On a screen with few pixels, fit the letters to the pixel lines, or they look blurred.
+    result.setHintingPreference(QFont.HintingPreference.PreferNoHinting if sharp
+                                else QFont.HintingPreference.PreferVerticalHinting)
     return result
 
 

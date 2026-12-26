@@ -91,3 +91,6 @@ not keep pictures there. Typed text is cut to 40 characters.
 
 `python -m pytest tests` uses the real mouse and keyboard. On Linux, run it in Xvfb with a Python
 that has tkinter. `tests/test_agent.py` runs the real Claude Code engine with a scripted model.
+
+The font in the bar is Geist, by Vercel. Its license (SIL Open Font License 1.1) is in
+`skydive/fonts/Geist-LICENSE.txt`.

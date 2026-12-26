@@ -77,7 +77,8 @@ not keep pictures there. Typed text is cut to 40 characters.
    soon as the screen is still. A wait can end when one of many names appears, or when a text such as
    "Loading" goes away. If nothing changed, the app sends no new picture.
 5. **Check the text.** After it types, the app reads the field again when the app permits it. If letters are
-   missing, it tells Claude.
+   missing, it tells Claude. In Notepad, which loses letters of fast typing, the app pastes the text and
+   then puts your clipboard back.
 
 ## Safety
 

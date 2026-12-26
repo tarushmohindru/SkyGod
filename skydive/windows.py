@@ -59,6 +59,20 @@ advapi32.OpenProcessToken.argtypes = [
     wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
 advapi32.GetTokenInformation.argtypes = [
     wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+user32.OpenClipboard.argtypes = [wintypes.HWND]
+user32.GetClipboardData.argtypes = [wintypes.UINT]
+user32.GetClipboardData.restype = wintypes.HANDLE
+user32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
+user32.SetClipboardData.restype = wintypes.HANDLE
+user32.EnumClipboardFormats.argtypes = [wintypes.UINT]
+user32.RegisterClipboardFormatW.argtypes = [wintypes.LPCWSTR]
+kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+kernel32.GlobalAlloc.restype = wintypes.HANDLE
+kernel32.GlobalLock.argtypes = [wintypes.HANDLE]
+kernel32.GlobalLock.restype = ctypes.c_void_p
+kernel32.GlobalUnlock.argtypes = [wintypes.HANDLE]
+kernel32.GlobalSize.argtypes = [wintypes.HANDLE]
+kernel32.GlobalSize.restype = ctypes.c_size_t
 kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
 kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
 
@@ -525,6 +539,61 @@ class Elements:
             if line and (not lines or lines[-1] != line):
                 lines.append(line)
         return "\n".join(lines)
+
+
+# ---- the clipboard ----
+def _open_clipboard():
+    for _ in range(10):                 # another app can use it for a moment
+        if user32.OpenClipboard(None):
+            return
+        time.sleep(0.02)
+    raise OSError("the clipboard is in use")
+
+
+def clipboard():
+    """Everything on the clipboard, as {format: bytes}, so that it can be put back. Raises
+    OSError when a part of it cannot be kept."""
+    saved, total = {}, 0
+    _open_clipboard()
+    try:
+        kind = 0
+        while kind := user32.EnumClipboardFormats(kind):
+            # These are not blocks of memory. Windows makes them again from the other formats.
+            if kind in (2, 3, 9, 14, 0x80, 0x82, 0x83, 0x8E):
+                continue
+            handle = user32.GetClipboardData(kind)
+            size = kernel32.GlobalSize(handle) if handle else 0
+            place = kernel32.GlobalLock(handle) if size else None
+            total += size
+            if not place or total > 50_000_000:
+                raise OSError("the clipboard has data that cannot be kept")
+            saved[kind] = ctypes.string_at(place, size)
+            kernel32.GlobalUnlock(handle)
+    finally:
+        user32.CloseClipboard()
+    return saved
+
+
+def set_clipboard(formats):
+    _open_clipboard()
+    try:
+        user32.EmptyClipboard()
+        for kind, data in formats.items():
+            handle = kernel32.GlobalAlloc(2, max(1, len(data)))     # memory that can move
+            ctypes.memmove(kernel32.GlobalLock(handle), data, len(data))
+            kernel32.GlobalUnlock(handle)
+            user32.SetClipboardData(kind, handle)
+    finally:
+        user32.CloseClipboard()
+
+
+def text_for_clipboard(text):
+    """The text, with the marks that keep it out of the clipboard history and the cloud."""
+    text = "\r\n".join(text.replace("\r\n", "\n").split("\n"))
+    marks = ("ExcludeClipboardContentFromMonitorProcessing", "CanIncludeInClipboardHistory",
+             "CanUploadToCloudClipboard")
+    return {13: (text + "\0").encode("utf-16-le"),
+            **{user32.RegisterClipboardFormatW(mark): bytes(4) for mark in marks}}
 
 
 def ask_yes_no(question):

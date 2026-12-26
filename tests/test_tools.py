@@ -4,13 +4,14 @@ import importlib
 import sys
 import threading
 import time
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest import mock
 
 import pytest
 
 from skydive import desktop as module
-from skydive.desktop import MAX_ELEMENTS, MAX_TEXT, Desktop, StepError, find_window
+from skydive.desktop import MAX_ELEMENTS, MAX_TEXT, Desktop, StepError, find_named, find_window
 
 SCREEN = (0, 0, 1280, 720)
 
@@ -20,6 +21,7 @@ class FakeWindows:
 
     def __init__(self, *found):
         self.found, self.started, self.stays, self.admin = list(found), [], set(), False
+        self.board, self.boards = {13: "of the user", 50001: "<b>of the user</b>"}, []
         self.apps = {"Calculator": "calc-id", "Windows PowerShell": "ps-id", "Calendar": "cal-id"}
 
     def open_windows(self):
@@ -33,6 +35,18 @@ class FakeWindows:
 
     def front_is_admin(self):
         return self.admin
+
+    def clipboard(self):
+        if self.board is None:
+            raise OSError("the clipboard has data that cannot be kept")
+        return self.board
+
+    def set_clipboard(self, formats):
+        self.board = formats
+        self.boards.append(formats)
+
+    def text_for_clipboard(self, text):
+        return {13: text}
 
     def caps_lock_on(self):
         return False
@@ -168,6 +182,67 @@ def test_typed_text_is_checked():
     assert "CHECK" not in text
 
 
+class Keys:
+    """A keyboard. Ctrl+V puts the text of the clipboard into `field`."""
+
+    def __init__(self, system):
+        self.system, self.field, self.typed = system, "", ""
+
+    def type(self, text):
+        self.typed += text
+
+    def pressed(self, *keys):
+        return nullcontext()
+
+    def tap(self, key):
+        if key == "v":
+            self.field += self.system.board[13]
+
+
+def test_notepad_gets_the_text_by_paste_and_the_clipboard_comes_back(system):
+    system.found.insert(0, (8, "a.txt - Notepad", "notepad.exe", False, SCREEN))
+    desktop, before = make(system), dict(system.board)
+    keys = desktop.keyboard = Keys(system)
+    desktop.field_text = lambda: keys.field
+    ok, text = act(desktop, do="type", text="Date: 5 January 2027")
+    assert ok and "CHECK" not in text and keys.field == "Date: 5 January 2027" and not keys.typed
+    assert system.board == before and len(system.boards) == 2
+    system.board = None                     # something that we cannot put back
+    assert act(desktop, do="type", text="More text")[0] and keys.typed == "More text"
+    assert len(system.boards) == 2
+
+
+def test_an_app_that_loses_letters_gets_the_next_text_by_paste(system):
+    desktop = make(system)
+    keys = desktop.keyboard = Keys(system)
+    desktop.field_text = lambda: keys.field or "Dte"
+    assert "CHECK IT" in act(desktop, do="type", text="Date and time")[1]
+    assert "CHECK IT" not in act(desktop, do="type", text="Date and time")[1]
+    assert keys.field == "Date and time"
+
+
+# ---- names ----
+def test_names_with_a_kind_and_controls_inside_controls():
+    controls = [("combobox", "Name Box", (0, 0, 90, 20)), ("edit", "Name Box", (2, 2, 70, 18)),
+                ("button", "Save", (0, 40, 50, 60)), ("tab", "Save", (100, 40, 150, 60))]
+    assert find_named(controls, "Name Box") == [controls[1]]
+    assert find_named(controls, 'combobox "Name Box"') == [controls[0]]
+    assert len(find_named(controls, "Save")) == 2
+    assert find_named(controls, 'button "Save"') == [controls[2]]
+
+
+def test_a_step_can_use_a_text_that_is_not_a_control():
+    card = ("text", "Order paint", (100, 100, 200, 130))
+    desktop = make(elements=lambda where=None: [card] if where == "text" else [])
+    moved = []
+    desktop._move = lambda x, y: moved.append((x, y))
+    desktop.mouse = SimpleNamespace(press=lambda b: None, release=lambda b: None, position=None)
+    desktop._sct = None
+    ok, text = act(desktop, do="drag", name="Order paint", to=[400, 300])
+    assert ok, text
+    assert moved[0] == (150, 115) and moved[-1] == (400, 300)
+
+
 # ---- open ----
 def test_a_page_with_little_content_is_ready_soon(monkeypatch):
     """The browser comes at 0.2 s with 30 controls of its own, and the page at 1 s with two."""
@@ -220,7 +295,27 @@ def test_wait_ends_early_without_a_control_list():
     assert not ok and "no control list" in text and time.monotonic() - started < 3.5
 
 
+def test_wait_ends_early_when_nothing_changes():
+    controls = [("button", "Cancel", (0, 0, 9, 9))]
+    desktop, started = make(elements=lambda where=None: controls), time.monotonic()
+    ok, text = act(desktop, do="wait", names=["About"])
+    assert not ok and "Nothing changed" in text and 3 < time.monotonic() - started < 4.5
+    assert "wait failed" in "; ".join(desktop.notes)
+
+    started = time.monotonic()                      # a counter runs, so it continues to wait
+    desktop = make(elements=lambda where=None: [
+        ("text", f"{int((time.monotonic() - started) * 2)}%", (0, 0, 9, 9))])
+    ok, text = act(desktop, do="wait", names=["About"], timeout=5)
+    assert not ok and "Nothing changed" not in text and time.monotonic() - started >= 5
+
+
 # ---- read ----
+def test_read_waits_until_a_new_page_has_its_text(system):
+    desktop, texts = make(system), ["New bridge", "New bridge opens. It is 212 metres long."]
+    desktop.read_text = lambda: texts.pop(0) if len(texts) > 1 else texts[0]
+    assert "212 metres" in desktop.read()
+
+
 def test_read_gives_parts_and_finds_words(system):
     desktop = make(system)
     desktop.read_text = lambda: "\r\n".join(f"Line {i} of the report" for i in range(2000))

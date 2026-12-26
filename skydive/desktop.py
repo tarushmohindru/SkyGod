@@ -24,7 +24,8 @@ VIEW_WIDTH = 1366      # width in pixels of the picture that Claude sees
 MAX_ELEMENTS = 150
 MAX_WINDOWS = 15
 MAX_WAIT = 300         # seconds
-KEY_DELAY = 0.008      # seconds after each character; the new Notepad loses faster keys
+KEY_DELAY = 0.008      # seconds after each character
+PASTE_APPS = {"notepad.exe"}    # these lose letters of fast typing, so we paste the text
 MAX_TEXT = 16_000      # characters that `read` returns in one part
 # When a window has too many controls, these kinds stay in the list first.
 MAIN_KINDS = {"button", "edit", "tab", "menu item", "checkbox", "combobox", "radio", "slider"}
@@ -77,12 +78,21 @@ def parse_keys(combo):
 
 
 def find_named(elements, name):
-    """Find one control by name. An exact match wins over a partial match."""
+    """Find one control by name. An exact match wins over a partial match. The name can also
+    have its kind, as in the control list: button "Save"."""
+    if match := re.fullmatch(r'\s*([a-z ]+?)\s*"(.+)"\s*', name):
+        elements, name = [e for e in elements if e[0] == match[1]], match[2]
     want = " ".join(name.lower().split())
     exact = [e for e in elements if e[1].lower() == want]
     found = exact or [e for e in elements if want in e[1].lower()]
-    unique = {e[2]: e for e in found}
-    return list(unique.values())
+    unique = list({e[2]: e for e in found}.values())
+    # A control can contain a control with the same name, such as a list box and its text field.
+    return [e for e in unique if not any(
+        o is not e and o[1] == e[1] and _inside(o[2], e[2]) for o in unique)]
+
+
+def _inside(a, b):
+    return a[0] >= b[0] and a[1] >= b[1] and a[2] <= b[2] and a[3] <= b[3]
 
 
 def find_window(windows_list, name):
@@ -152,6 +162,7 @@ class Desktop:
         self.read_text = getattr(self.elements, "text", lambda: "")
         self.field_text = getattr(self.elements, "field_text", lambda: None)
         self.reveal = getattr(self.elements, "reveal", lambda name: False)
+        self.paste_in = set(PASTE_APPS)     # and the apps that lost letters before
         self.looked = -9.0                  # when Claude got the last picture
         self.after_step = False             # this call already did a step
         self.next_waits = False             # the next step waits for a named control
@@ -299,7 +310,15 @@ class Desktop:
         """The text of the front window. With `find`, only the lines near those words."""
         self.check()
         title = self.front_window()[0]
-        text = self.read_text().replace("\r\n", "\n").replace("\r", "\n").replace("\ufffc", "")
+        text = self.read_text()
+        for _ in range(4):                  # a new page can still get its text
+            if len(text) > 2000 or not text:
+                break
+            self._sleep(0.15)
+            before, text = text, self.read_text()
+            if len(text) == len(before):
+                break
+        text = text.replace("\r\n", "\n").replace("\r", "\n").replace("\ufffc", "")
         if problem := getattr(self.elements, "problem", ""):
             self.notes.append(f"read: {problem}")
         self.notes.append(f"read: {len(text)} characters")
@@ -433,9 +452,14 @@ class Desktop:
                 found = find_named(self.elements(step.get("in")), step["name"])
                 if found or time.monotonic() > end:
                     break
-                if hidden_until and time.monotonic() > hidden_until:
-                    hidden_until = None     # it can be in the page, but not on the screen
-                    if not step.get("in") and self.reveal(step["name"]):
+                if hidden_until and time.monotonic() > hidden_until and not step.get("in"):
+                    hidden_until = None
+                    # It can be a text and not a control, or in the page but not on the screen.
+                    want = " ".join(step["name"].lower().split())
+                    texts = [e for e in self.elements("text") if e[1].lower() == want]
+                    if found := find_named(texts, step["name"]):
+                        break
+                    if self.reveal(step["name"]):
                         self.settle()
                         continue
                 self._sleep(0.1)
@@ -468,7 +492,7 @@ class Desktop:
         self.settle()
 
     def do_drag(self, step):
-        x0, y0 = self._to_screen(step["at"])
+        x0, y0, _ = self._locate(step)
         x1, y1 = self._to_screen(step["to"])
         self._move(x0, y0)
         with self.clear_way():
@@ -501,13 +525,35 @@ class Desktop:
         self._guard_keys(text=text)
         if windows and windows.caps_lock_on():
             self.keyboard.tap(keyboard.Key.caps_lock)
+        process = self.front_window()[1]
+        if windows and len(text) > 4 and process in self.paste_in:
+            try:
+                return self._paste(text)
+            except OSError as error:        # keep the user's clipboard, and type
+                self.notes.append(f"no paste: {error}")
         for i, char in enumerate(text):
             if i % 20 == 0:                 # so that a stop acts at once
                 self.check()
             self.keyboard.type(char)
             time.sleep(KEY_DELAY)
         self.settle(first=0.05)
-        return self._check_typed(text)
+        problem = self._check_typed(text)
+        if problem:
+            self.paste_in.add(process)
+        return problem
+
+    def _paste(self, text):
+        """Put the text in with Ctrl+V, and then give the user their clipboard back."""
+        saved = windows.clipboard()
+        self.check()
+        windows.set_clipboard(windows.text_for_clipboard(text))
+        try:
+            with self.keyboard.pressed(keyboard.Key.ctrl):
+                self.keyboard.tap("v")
+            self.settle(first=0.15)         # the app reads the clipboard a moment later
+            return self._check_typed(text)
+        finally:
+            windows.set_clipboard(saved)
 
     def _check_typed(self, text):
         """Some apps, such as Notepad, take the keys slowly or lose some. Wait until the field
@@ -550,9 +596,11 @@ class Desktop:
         limit = float(step.get("timeout") or step.get("seconds") or 0)
         started, seen = time.monotonic(), False
         end = started + min(MAX_WAIT, limit or 10)
+        # When nothing at all changes, the name will probably not come.
+        patience, before, changed = max(3, limit / 3), None, started
         while True:
             paused = self.check()
-            started, end = started + paused, end + paused   # a pause does not use up the time
+            started, end, changed = (t + paused for t in (started, end, changed))
             on_screen = self.elements("text")
             seen = seen or bool(on_screen)
             for name in names:
@@ -567,9 +615,15 @@ class Desktop:
             if not seen and not limit and now - started > 2.5:
                 raise StepError("This window gives no control list, so a name cannot be found. "
                                 "Use the picture.")
-            if now > end:
-                raise StepError("Not found: " + ", ".join(f'"{n}"' for n in names) if names
-                                else f'"{gone}" is still there')
+            view = ({e[:2] for e in on_screen}, self._small(self.grab(self._front_monitor())))
+            if before is None or view[0] != before[0] or self._differs(view[1], before[1]):
+                changed = now
+            before = view
+            if now > end or now - changed > patience:
+                why = "Not found: " + ", ".join(f'"{n}"' for n in names) if names else \
+                    f'"{gone}" is still there'
+                raise StepError(why + ("" if now > end else
+                                       f". Nothing changed on the screen for {patience:.0f} s"))
             self._sleep(0.1 if now - started < 10 else 0.5)
 
     def _wait_for_change(self, limit, quiet=0.4):
@@ -719,6 +773,7 @@ class Desktop:
             except (StepError, KeyError, ValueError, TypeError, AttributeError) as error:
                 reason = f"missing field {error}" if isinstance(error, KeyError) else error
                 done.append(f"{number}. {kind}: FAILED. {reason}")
+                self.notes.append(f"{kind} failed: {str(reason)[:160]}")
                 if number < len(steps):
                     done.append(f"Steps {number + 1} to {len(steps)} were not run.")
                 ok = False

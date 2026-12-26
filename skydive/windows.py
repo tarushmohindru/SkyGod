@@ -1,5 +1,5 @@
 """Windows-only parts: names and positions of controls (UI Automation), the
-front window, approval boxes and speech."""
+front window, the mouse and approval boxes."""
 import ctypes
 import os
 import sys
@@ -254,29 +254,3 @@ def ask_yes_no(question):
 
 def caps_lock_on():
     return bool(user32.GetKeyState(0x14) & 1)
-
-
-class Speaker:
-    """Text to speech with the voice that Windows already has."""
-
-    def __init__(self):
-        self.pool = ThreadPoolExecutor(1, thread_name_prefix="speech")
-        self.voice = None
-
-    def _say(self, text):
-        if self.voice is None:
-            self.voice = start_com().client.CreateObject("SAPI.SpVoice")
-        self.voice.Speak(text, 1 | 2 | 16)  # async, drop earlier speech, plain text
-
-    def say(self, text):
-        self.pool.submit(self._say, text)
-
-    def finish(self, timeout=15):
-        """Wait until the speech ends, so that the app does not close during a sentence."""
-        def wait():
-            if self.voice is not None:
-                self.voice.WaitUntilDone(int(timeout * 1000))
-        self.pool.submit(wait).result(timeout + 1)
-
-    def hush(self):
-        self.say("")

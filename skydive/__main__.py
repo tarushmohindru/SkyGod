@@ -46,7 +46,7 @@ def main():
     parser.add_argument("--terminal", action="store_true",
                         help="use the terminal and show no window")
     parser.add_argument("--no-voice", action="store_true", help="text input only")
-    parser.add_argument("--quiet", action="store_true", help="do not read replies aloud")
+    parser.add_argument("--quiet", action="store_true", help=argparse.SUPPRESS)  # has no effect
     parser.add_argument("--check", action="store_true", help="test this computer, then close")
     args = parser.parse_args()
     if args.check:

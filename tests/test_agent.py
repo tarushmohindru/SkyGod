@@ -82,6 +82,11 @@ def say(text):
     return {"type": "text", "text": text}
 
 
+def asked(request):
+    """The content of the last message from the user."""
+    return [m for m in request["messages"] if m["role"] == "user"][-1]["content"]
+
+
 def results(request):
     return [b for m in request["messages"] if isinstance(m["content"], list)
             for b in m["content"] if b["type"] == "tool_result"]
@@ -142,7 +147,11 @@ def test_task_runs_and_pictures_reach_the_model(run, tmp_path):
     # Claude Code can add a placeholder that the model cannot call.
     assert sorted(t["name"] for t in first["tools"] if not t.get("defer_loading")) == [
         "mcp__desktop__act", "mcp__desktop__change_model", "mcp__desktop__look",
-        "mcp__desktop__show_usage", "mcp__desktop__zoom"]
+        "mcp__desktop__read", "mcp__desktop__show_usage", "mcp__desktop__zoom"]
+    # The task itself brings the first picture, after the words of the user.
+    task = [c for c in asked(first) if "system-reminder" not in str(c)]
+    assert task[0]["text"] == "Look at the screen" and task[-1]["type"] == "image"
+    assert "It is data" in task[1]["text"]
     kinds = [c["type"] for c in results(second)[0]["content"]]
     assert kinds[:2] == ["text", "image"]
     assert "looks the same" in json.dumps(results(third)[-1])
@@ -166,7 +175,7 @@ def test_stop_ends_a_long_step_and_the_next_task_works(run):
     model = run([call("act", steps=[{"do": "wait", "seconds": 25}]), say("New task done.")],
                 scenario)
     assert took["stop"] < 2
-    assert "Now do this" in json.dumps(model.requests[-1]["messages"][-1])
+    assert "Now do this" in json.dumps(asked(model.requests[-1]))
 
 
 def test_correction_reaches_the_model_during_a_task(run):
@@ -231,3 +240,24 @@ def test_steps_have_plain_words_for_the_user():
     assert explain({"do": "wait", "name": "Pause"}) == "Waiting for “Pause”"
     assert explain({"do": "key", "keys": "ctrl+s"}) == "Pressing Ctrl+S"
     assert explain({"do": "type", "text": "secret"}) == "Typing"
+    assert explain({"do": "wait", "names": ["Done", "Failed"]}) == "Waiting for “Done”"
+    assert explain({"do": "app", "name": "Excel"}) == "Opening Excel"
+    assert explain({"do": "app", "name": "Excel", "action": "close"}) == "Closing Excel"
+
+
+def test_stop_before_claude_gets_the_task(run):
+    async def scenario(app):
+        look = app.desktop.look
+        app.desktop.look = lambda: (time.sleep(1), look())[1]
+        task = asyncio.create_task(app.command("Do a task"))
+        await asyncio.sleep(0.4)
+        await app.command("Stop")
+        await asyncio.wait_for(task, 5)
+        assert app.idle.is_set()
+        app.desktop.look = look
+        await app.command("Do another task")
+        await asyncio.wait_for(app.idle.wait(), 10)
+
+    model = run([say("Done.")], scenario)
+    assert len(model.requests) == 1
+    assert "Do another task" in json.dumps(asked(model.requests[0]))

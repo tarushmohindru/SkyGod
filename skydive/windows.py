@@ -3,12 +3,14 @@ front window, the mouse and approval boxes."""
 import ctypes
 import os
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 from ctypes import wintypes
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
 
 # Without declared types, 64-bit window handles can be cut to 32 bits.
 user32.GetForegroundWindow.restype = wintypes.HWND
@@ -30,7 +32,9 @@ CONTROL_TYPES = {
     50019: "tab", 50024: "tree item", 50029: "data item", 50030: "document", 50031: "button",
 }
 NAME, CONTROL_TYPE, RECT, ENABLED, OFFSCREEN = 30005, 30003, 30001, 30010, 30022
-TREE_DESCENDANTS = 4
+VALUE, PASSWORD, HAS_TEXT = 30045, 30019, 30040
+TEXT_PATTERN, SCROLL_ITEM_PATTERN = 10014, 10017
+TREE_CHILDREN, TREE_DESCENDANTS = 2, 4
 _last_front = None      # the last front window that is not our own
 
 
@@ -43,6 +47,20 @@ user32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
 user32.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
 user32.SetWindowLongPtrW.restype = ctypes.c_ssize_t
 user32.SetWindowDisplayAffinity.argtypes = [wintypes.HWND, wintypes.DWORD]
+user32.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
+user32.GetWindow.restype = wintypes.HWND
+user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+user32.IsIconic.argtypes = [wintypes.HWND]
+user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
+user32.FindWindowW.restype = wintypes.HWND
+advapi32.OpenProcessToken.argtypes = [
+    wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+advapi32.GetTokenInformation.argtypes = [
+    wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
 
 
 def start_com():
@@ -153,22 +171,164 @@ def _front():
     return _last_front if _last_front and user32.IsWindow(_last_front) else None
 
 
-def front_window():
-    """Return (title, process file name) of the front window."""
-    hwnd = _front()
-    if not hwnd:
-        return "", ""
+def _title(hwnd):
     title = ctypes.create_unicode_buffer(300)
     user32.GetWindowTextW(hwnd, title, 300)
-    process = ""
-    handle = kernel32.OpenProcess(0x1000, False, _pid(hwnd))  # query limited information
+    return title.value
+
+
+def _process(pid):
+    """The file name of a program, in lower case."""
+    name, handle = "", kernel32.OpenProcess(0x1000, False, pid)  # query limited information
     if handle:
         path = ctypes.create_unicode_buffer(1024)
         size = wintypes.DWORD(1024)
         if kernel32.QueryFullProcessImageNameW(handle, 0, path, ctypes.byref(size)):
-            process = os.path.basename(path.value).lower()
+            name = os.path.basename(path.value).lower()
         kernel32.CloseHandle(handle)
-    return title.value, process
+    return name
+
+
+def _rect(hwnd):
+    box = wintypes.RECT()
+    user32.GetWindowRect(hwnd, ctypes.byref(box))
+    return box.left, box.top, box.right, box.bottom
+
+
+def front_window():
+    """Return (title, process file name) of the front window."""
+    hwnd = _front()
+    return (_title(hwnd), _process(_pid(hwnd))) if hwnd else ("", "")
+
+
+def front_is_admin():
+    """True when the front window runs as administrator and this app does not. Windows then
+    ignores our clicks and keys in that window."""
+    hwnd = _front()
+    return bool(hwnd) and _is_admin(_pid(hwnd)) and not _is_admin(os.getpid())
+
+
+def _is_admin(pid):
+    process = kernel32.OpenProcess(0x1000, False, pid)
+    if not process:
+        return False                    # unknown
+    token, admin, size = wintypes.HANDLE(), wintypes.DWORD(), wintypes.DWORD()
+    try:
+        if not advapi32.OpenProcessToken(process, 8, ctypes.byref(token)):
+            return ctypes.get_last_error() == 5     # access denied: it has more rights than we
+        advapi32.GetTokenInformation(token, 20, ctypes.byref(admin), 4, ctypes.byref(size))
+        kernel32.CloseHandle(token)
+        return bool(admin.value)
+    finally:
+        kernel32.CloseHandle(process)
+
+
+def front_rect():
+    """The place of the front window on the desktop, or None."""
+    hwnd = _front()
+    return _rect(hwnd) if hwnd and not user32.IsIconic(hwnd) else None
+
+
+# ---- the windows of all apps ----
+class _ProcessEntry(ctypes.Structure):
+    _fields_ = [("size", wintypes.DWORD), ("usage", wintypes.DWORD), ("pid", wintypes.DWORD),
+                ("heap", ctypes.c_size_t), ("module", wintypes.DWORD), ("threads", wintypes.DWORD),
+                ("parent", wintypes.DWORD), ("priority", wintypes.LONG), ("flags", wintypes.DWORD),
+                ("file", wintypes.WCHAR * 260)]
+
+
+kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_ProcessEntry)]
+kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_ProcessEntry)]
+
+
+def our_programs():
+    """This process and the programs that started it, such as the terminal. To close one of
+    them would also close this app."""
+    entry, parents = _ProcessEntry(size=ctypes.sizeof(_ProcessEntry)), {}
+    snapshot = kernel32.CreateToolhelp32Snapshot(2, 0)
+    more = kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
+    while more:
+        parents[entry.pid] = (entry.parent, entry.file.lower())
+        more = kernel32.Process32NextW(snapshot, ctypes.byref(entry))
+    kernel32.CloseHandle(snapshot)
+    pid, found = os.getpid(), set()
+    while pid in parents and pid not in found and parents[pid][1] != "explorer.exe":
+        found.add(pid)
+        pid = parents[pid][0]
+    return found
+
+
+def open_windows():
+    """The windows that Alt+Tab shows, the front one first: (handle, title, process, minimized,
+    rectangle)."""
+    found, own = [], os.getpid()
+
+    def visit(hwnd, _):
+        style = user32.GetWindowLongPtrW(hwnd, -20)
+        tool, app = style & 0x80, style & 0x40000
+        if (not user32.IsWindowVisible(hwnd) or tool or (user32.GetWindow(hwnd, 4) and not app)
+                or _pid(hwnd) == own):
+            return True
+        hidden = wintypes.DWORD()       # a Store app in the background, or another desktop
+        ctypes.windll.dwmapi.DwmGetWindowAttribute(
+            wintypes.HWND(hwnd), 14, ctypes.byref(hidden), 4)
+        title, process = _title(hwnd), _process(_pid(hwnd))
+        if title and not hidden.value and (process, title) != ("explorer.exe", "Program Manager"):
+            found.append((hwnd, title, process, bool(user32.IsIconic(hwnd)), _rect(hwnd)))
+        return True
+
+    user32.EnumWindows(_EnumProc(visit), 0)
+    return found
+
+
+def show_window(hwnd, how):
+    """how: "front", "minimize" or "maximize". Return False when Windows refused it."""
+    if how == "minimize":
+        user32.ShowWindow(hwnd, 6)
+        return True
+    if user32.IsIconic(hwnd):
+        user32.ShowWindow(hwnd, 9)      # restore
+    if how == "maximize":
+        user32.ShowWindow(hwnd, 3)
+    for _ in range(10):
+        # Windows lets only the program with the last input event change the front window.
+        nothing = _Input(0, _MouseInput(0, 0, 0, 0, 0, 0))
+        user32.SendInput(1, ctypes.byref(nothing), ctypes.sizeof(_Input))
+        user32.SetForegroundWindow(hwnd)
+        time.sleep(0.05)
+        if user32.GetForegroundWindow() == hwnd:
+            return True
+    return False
+
+
+def close_window(hwnd):
+    """Ask a window to close, as its cross does. The app can still ask the user to save."""
+    if _pid(hwnd) in our_programs():
+        raise ValueError("this app runs in that window, so it must stay open")
+    user32.PostMessageW(hwnd, 0x10, 0, 0)
+
+
+def is_open(hwnd):
+    return bool(user32.IsWindow(hwnd) and user32.IsWindowVisible(hwnd))
+
+
+_apps = {}
+
+
+def start_menu():
+    """{name: identifier} of the apps in the Start menu."""
+    if not _apps:
+        comtypes = start_com()
+        shell = comtypes.client.CreateObject("Shell.Application", dynamic=True)
+        items = shell.NameSpace("shell:AppsFolder").Items()
+        for i in range(items.Count):
+            item = items.Item(i)
+            _apps[item.Name] = item.Path
+    return _apps
+
+
+def start_app(identifier):
+    os.startfile(f"shell:AppsFolder\\{identifier}")
 
 
 def _windows_to_read():
@@ -190,60 +350,181 @@ def _windows_to_read():
 
 
 class Elements:
-    """Reads controls in one cached call for each window. An app that hangs
-    cannot block us, because the call runs on its own thread with a time limit."""
+    """Reads controls and text through UI Automation. An app that hangs cannot block us,
+    because each call runs on its own thread with a time limit."""
 
     def __init__(self, timeout=1.5):
         self.timeout = timeout
+        self.problem = ""       # why the last list is empty or not complete
+        self.slow = {}          # {window: when one call for the full window took too long}
         self._new_worker()
 
     def _new_worker(self):
         self.uia = None
         self.pool = ThreadPoolExecutor(1, thread_name_prefix="uia")
 
-    def __call__(self):
+    def _call(self, work, *args, timeout=None):
+        """Return the result, or None and set `problem`."""
         try:
-            return self.pool.submit(self._read).result(self.timeout)
+            return self.pool.submit(work, *args).result(timeout or self.timeout)
         except FutureTimeout:
             self.pool.shutdown(wait=False, cancel_futures=True)
             self._new_worker()
-        except Exception:  # COM errors: the window closed while we read it
-            pass
-        return []
+            self.problem = "the app was too slow"
+        except Exception as error:      # COM errors: the window changed while we read it
+            self.problem = f"{type(error).__name__}: {error}"[:120]
+        return None
+
+    def __call__(self, where=None):
+        """The controls of the front window. where: "taskbar" for the taskbar, or "text" to
+        include the texts that are on the screen."""
+        self.problem = ""
+        front = _front()
+        if where != "taskbar" and time.monotonic() - self.slow.get(front, -60) < 60:
+            return self._in_parts(front, where)
+        out = self._call(self._read, where)
+        if out is None and self.problem == "the app was too slow":
+            self.slow[front] = time.monotonic()
+            return self._in_parts(front, where)
+        if out is None:                 # try one more time, now that the change is complete
+            time.sleep(0.05)
+            out = self._call(self._read, where)
+        return out or []
+
+    def _in_parts(self, hwnd, where):
+        """For a very large window: read level by level, and keep what we have at the end."""
+        out, self.problem = [], ""
+        self._call(self._walk, hwnd, where, out, time.monotonic() + self.timeout,
+                   timeout=self.timeout + 0.5)
+        self.problem = f"a large window, so the list is not complete {self.problem}".strip()
+        return list(out)
 
     def _start(self):
         comtypes = start_com()
         module = comtypes.client.GetModule("UIAutomationCore.dll")
         uia = comtypes.client.CreateObject(
             module.CUIAutomation, interface=module.IUIAutomation)
-        cache = uia.CreateCacheRequest()
-        for prop in (NAME, CONTROL_TYPE, RECT):
-            cache.AddProperty(prop)
+
+        def request(*properties):
+            cache = uia.CreateCacheRequest()
+            for prop in properties:
+                cache.AddProperty(prop)
+            return cache
+
         condition = uia.CreateAndCondition(
             uia.CreatePropertyCondition(ENABLED, True),
             uia.CreatePropertyCondition(OFFSCREEN, False))
-        return uia, cache, condition
+        self.text_pattern = module.IUIAutomationTextPattern
+        self.scroll_pattern = module.IUIAutomationScrollItemPattern
+        self.text_cache = request(NAME, CONTROL_TYPE, VALUE, PASSWORD, RECT)
+        return uia, request(NAME, CONTROL_TYPE, RECT), condition
 
-    def _read(self):
-        if self.uia is None:
-            self.uia = self._start()
+    @staticmethod
+    def _describe(item, texts=False):
+        number = item.CachedControlType
+        kind = CONTROL_TYPES.get(number) or ("text" if texts and number == 50020 else None)
+        name = " ".join((item.CachedName or "").split())
+        box = item.CachedBoundingRectangle
+        may_have_no_name = kind == "edit" or texts and kind == "document"
+        if kind and (name or may_have_no_name) and box.right > box.left and box.bottom > box.top:
+            return kind, name, (box.left, box.top, box.right, box.bottom)
+        return None
+
+    def _read(self, where=None):
+        self.uia = self.uia or self._start()
         uia, cache, condition = self.uia
         out = []
-        for hwnd in _windows_to_read():
+        taskbar = user32.FindWindowW("Shell_TrayWnd", None) if where == "taskbar" else None
+        for hwnd in [taskbar] if taskbar else _windows_to_read():
             found = uia.ElementFromHandle(hwnd).FindAllBuildCache(
                 TREE_DESCENDANTS, condition, cache)
-            for i in range(found.Length):
-                item = found.GetElement(i)
-                kind = CONTROL_TYPES.get(item.CachedControlType)
-                if not kind:
-                    continue
-                name = " ".join((item.CachedName or "").split())
-                if not name and kind != "edit":
-                    continue
-                box = item.CachedBoundingRectangle
-                if box.right > box.left and box.bottom > box.top:
-                    out.append((kind, name, (box.left, box.top, box.right, box.bottom)))
+            out += filter(None, (self._describe(found.GetElement(i), where == "text")
+                                 for i in range(found.Length)))
         return out
+
+    def _walk(self, hwnd, where, out, end):
+        self.uia = self.uia or self._start()
+        uia, cache, condition = self.uia
+        level = [uia.ElementFromHandle(hwnd)]
+        while level and time.monotonic() < end:
+            deeper = []
+            for parent in level:
+                if time.monotonic() > end:
+                    return
+                found = parent.FindAllBuildCache(TREE_CHILDREN, condition, cache)
+                for i in range(found.Length):
+                    item = found.GetElement(i)
+                    deeper.append(item)
+                    if control := self._describe(item, where == "text"):
+                        out.append(control)
+            level = deeper
+
+    def reveal(self, name):
+        """Scroll a control into view that is in the window but not on the screen."""
+        return bool(self._call(self._reveal, name))
+
+    def _reveal(self, name):
+        self.uia = self.uia or self._start()
+        uia, _, _ = self.uia
+        item = uia.ElementFromHandle(_front()).FindFirst(
+            TREE_DESCENDANTS, uia.CreatePropertyConditionEx(NAME, name, 1))     # 1: any case
+        pattern = item and item.GetCurrentPattern(SCROLL_ITEM_PATTERN)
+        if not pattern:
+            return False
+        pattern.QueryInterface(self.scroll_pattern).ScrollIntoView()
+        return True
+
+    def field_text(self):
+        """The text of the field that has the focus, or None when the app does not give it."""
+        return self._call(self._field_text, timeout=0.6)
+
+    def _field_text(self):
+        self.uia = self.uia or self._start()
+        item = self.uia[0].GetFocusedElement()
+        if item.GetCurrentPropertyValue(PASSWORD):
+            return None
+        if item.GetCurrentPropertyValue(HAS_TEXT):
+            pattern = item.GetCurrentPattern(TEXT_PATTERN).QueryInterface(self.text_pattern)
+            return pattern.DocumentRange.GetText(100_000)
+        return item.GetCurrentPropertyValue(VALUE) or None
+
+    def text(self):
+        """The text of the front window, also the part that is not on the screen."""
+        self.problem = ""
+        return self._call(self._text, timeout=6) or ""
+
+    def _text(self):
+        self.uia = self.uia or self._start()
+        uia, _, _ = self.uia
+        window = uia.ElementFromHandle(_front())
+        documents = window.FindAllBuildCache(TREE_DESCENDANTS, uia.CreateAndCondition(
+            uia.CreatePropertyCondition(HAS_TEXT, True),
+            uia.CreatePropertyCondition(PASSWORD, False)), self.text_cache)
+        places = []
+        for i in range(documents.Length):
+            item = documents.GetElement(i)
+            box = item.CachedBoundingRectangle
+            size = max(0, box.right - box.left) * max(0, box.bottom - box.top)
+            # Documents, text fields, and large text areas such as a terminal.
+            if item.CachedControlType in (50030, 50004) or size > 100_000:
+                places.append((size, i))
+        for _, i in sorted(places, reverse=True)[:5]:
+            pattern = documents.GetElement(i).GetCurrentPattern(TEXT_PATTERN)
+            text = pattern.QueryInterface(self.text_pattern).DocumentRange.GetText(400_000) or ""
+            if len(text.strip()) > 20:
+                return text
+        # No text document, such as a table or a settings page: take the names and the values.
+        items = window.FindAllBuildCache(TREE_DESCENDANTS, uia.CreatePropertyCondition(
+            PASSWORD, False), self.text_cache)
+        lines = []
+        for i in range(items.Length):
+            item = items.GetElement(i)
+            name = " ".join((item.CachedName or "").split())
+            value = " ".join(str(item.GetCachedPropertyValue(VALUE) or "").split())
+            line = f"{name}: {value}" if name and value and value != name else name or value
+            if line and (not lines or lines[-1] != line):
+                lines.append(line)
+        return "\n".join(lines)
 
 
 def ask_yes_no(question):

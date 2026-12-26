@@ -12,8 +12,8 @@ py -m venv .venv
 .venv\Scripts\python -m skydive --check
 ```
 
-`--check` captures the screen and lists the controls. It does not click or type, and it does not
-use Claude.
+`--check` captures the screen, lists the windows and the controls, and measures the length of the text
+in the front window. It does not click or type, and it does not use Claude.
 
 **Sign in.** Set `ANTHROPIC_API_KEY`. For your own use on your own computer, the engine can also
 use the sign-in that Claude Code already has (`claude`, then `/login`), and that use counts
@@ -67,27 +67,37 @@ not keep pictures there. Typed text is cut to 40 characters.
 
 ## How it works
 
-1. **Look.** Claude gets one picture and a list of controls, with names and positions, from
-   Windows UI Automation. Thus it does not guess where a button is.
-2. **Act in groups.** One reply can hold many steps: click, type, press a key, wait for a button.
-   A step can name a control that is not open yet.
-3. **Watch.** After each step, the app watches the screen many times each second and continues as
-   soon as the screen is still. If nothing changed, it sends no new picture.
+1. **Look.** Each task starts with one picture, the open windows, and a list of controls with names
+   and positions from Windows UI Automation. Thus Claude does not guess where a button is.
+2. **Act in groups.** One reply can hold many steps: open or close an app, open a page, click, type,
+   press a key, scroll, wait. A step can name a control that is not open yet.
+3. **Read.** Claude gets the text of a page or a document directly, also the part that is not on the
+   screen, when the app gives its text.
+4. **Watch.** After each step, the app watches the screen many times each second and continues as
+   soon as the screen is still. A wait can end when one of many names appears, or when a text such as
+   "Loading" goes away. If nothing changed, the app sends no new picture.
+5. **Check the text.** After it types, the app reads the field again when the app permits it. If letters are
+   missing, it tells Claude.
 
 ## Safety
 
 - Claude has no shell or file tools here. It has only the screen, the mouse and the keyboard.
-- The bar asks you before a click on a button such as Send, Buy, Delete or Install, before typing in
-  a terminal, and before Win+R.
+- The bar asks you before a click on a button such as Send, Buy, Delete or Install, before Claude
+  opens a terminal or types in it, and before Win+R.
+- Claude cannot close the window in which this app runs. When Claude closes a different window, that
+  app can still ask you to save.
 - **These checks are not complete.** For example, Enter can send a chat message without a question, and
   a button with an unusual name is not found. Text on a page can also try to mislead Claude. Watch
-  the screen, and close private windows: Claude sees the full main screen.
+  the screen, and close private windows. Each task sends a picture of the monitor with the front window,
+  the titles of the open windows, and the controls, also when the task does not need them.
 
 ## Limits
 
 - Claude gets separate pictures, not live video, and text, not your voice.
-- Only the main screen is used.
-- Windows does not let a normal app control apps that run as administrator.
+- A picture shows one monitor: the one with the front window. Claude can also ask for a different one.
+- Some apps give no control list or no text. Claude then uses only the picture, which is slower.
+- Windows does not let a normal app control windows that run as administrator. Claude gets a message
+  when such a window is in front.
 
 ## Measure it with real tasks
 

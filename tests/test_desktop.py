@@ -30,7 +30,7 @@ class Window:
         for line in self.process.stdout:
             self.lines.put(line.strip())
 
-    def elements(self):
+    def elements(self, where=None):
         return [("edit", "File name", self.boxes["entry"]), ("button", "Save", self.boxes["button"])]
 
 
@@ -43,7 +43,7 @@ def window():
 
 
 def make(window=None, approve=lambda q: True, front=("Test", "test.exe")):
-    return Desktop(approve, window.elements if window else lambda: [], lambda: front)
+    return Desktop(approve, window.elements if window else lambda where=None: [], lambda: front)
 
 
 def test_batch_types_presses_and_clicks(window):
@@ -95,7 +95,7 @@ def test_point_scales_to_real_pixels(window, monkeypatch):
 
 def test_risky_click_needs_approval(window):
     questions = []
-    window.elements = lambda: [("button", "Delete all", window.boxes["button"])]
+    window.elements = lambda where=None: [("button", "Delete all", window.boxes["button"])]
     desktop = make(window, approve=lambda q: questions.append(q) or False)
     desktop.look()
     x0, y0, x1, y1 = window.boxes["button"]
@@ -149,7 +149,7 @@ def test_open_waits_until_the_page_has_its_controls(monkeypatch):
     def age():
         return time.monotonic() - opened[0] if opened else -1
 
-    def elements():
+    def elements(where=None):
         count = min(40, max(0, int((age() - 0.6) * 66)))
         return [("button", "Old", (0, 0, 9, 9))] + [
             ("link", f"Video {i}", (0, 0, 9, 9)) for i in range(count)]

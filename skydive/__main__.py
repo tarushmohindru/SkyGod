@@ -6,7 +6,7 @@ import time
 
 from . import models
 from .app import App, Console
-from .desktop import Desktop
+from .desktop import Desktop, windows
 
 
 def self_check(args):
@@ -18,9 +18,17 @@ def self_check(args):
         value = work()
         extra = f", {len(value)} controls" if label == "Control list" else ""
         print(f"{label}: {(time.monotonic() - started) * 1000:.0f} ms{extra}")
-    print("Front window:", desktop.front_window())
     text, _ = desktop.look()
-    print(text[:1500])
+    print(text[:2500])
+    for label, work in (("Text of the front window", desktop.read_text),
+                        ("Apps in the Start menu", windows.start_menu if windows else dict)):
+        started = time.monotonic()
+        try:
+            result = f"{len(work())} {'characters' if 'Text' in label else 'apps'}"
+        except Exception as error:
+            result = f"failed: {error}"
+        print(f"{label}: {result}, {(time.monotonic() - started) * 1000:.0f} ms")
+    print("Notes:", "; ".join(desktop.notes))
     if not args.no_voice:
         import sounddevice
         print("Microphone:", sounddevice.query_devices(kind="input")["name"])

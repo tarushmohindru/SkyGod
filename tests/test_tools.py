@@ -152,6 +152,20 @@ def test_no_text_goes_to_a_message_that_an_app_shows_at_its_start(system):
     assert desktop.act(steps[:1])[2]        # nothing follows, and Claude gets the picture
 
 
+@pytest.mark.parametrize("name, text, typed", [
+    ("Notepad", "a note of the user", False), ("notes.txt", "a note of the user", True),
+    ("Notepad", "", True), ("Notepad", None, True)])
+def test_new_text_does_not_go_into_an_old_document(system, name, text, typed):
+    desktop, sent = make(system), []
+    desktop.field_text = lambda: text
+    desktop._paste = sent.append
+    steps = [{"do": "app", "name": name}, {"do": "wait", "seconds": 0.1},
+             {"do": "type", "text": "Milk and bread"}]
+    answer, _, ok = desktop.act(steps)
+    assert ok == typed == bool(sent) and ("already has text" in answer) != typed
+    assert desktop.act(steps[2:])[2]        # Claude saw the document and wants to add to it
+
+
 def test_open_accepts_a_page_of_the_windows_settings(system, monkeypatch):
     opened = []
     monkeypatch.setattr(module.webbrowser, "open", opened.append)

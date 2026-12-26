@@ -32,6 +32,7 @@ from .tasks import TASKS, Task
 ROOT = Path(__file__).parents[1]
 PAGES = Path(__file__).with_name("pages")
 FOLDER = ROOT / "logs" / "trial"            # the files of the tasks; made again for each task
+WRONG = ROOT / "logs" / "wrong"             # the files of the tasks with a wrong result
 RESULTS = ROOT / "logs" / "trials.csv"
 FIELDS = ("time", "version", "model", "effort", "type", "task", "result", "seconds", "turns", "note")
 # Only a window that a test opened and that has one of these words in its title is closed.
@@ -304,6 +305,8 @@ async def run_all(tasks, args):
             run.prepare()
             await asyncio.sleep(3 if task.prepare is not Task.prepare else 0)
             result = dict(zip(("result", "seconds", "turns", "note"), await do_task(run, args)))
+            if result["result"] == "wrong":     # keep the files: the next task removes them
+                shutil.copytree(FOLDER, WRONG / f"{time.strftime('%m%d-%H%M%S')}-{task.name}")
         except Exception as error:
             result = {"result": "error", "note": f"{type(error).__name__}: {error}"[:200]}
         finally:

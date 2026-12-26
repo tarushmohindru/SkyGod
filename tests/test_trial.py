@@ -123,3 +123,11 @@ def test_only_the_notepad_tabs_of_the_test_are_closed(monkeypatch):
     tabs[:] = ["*notes.txt"]                # not saved, so Notepad asks
     trial.close_notepad_tabs(5)
     assert tabs == ["*notes.txt"] and pressed[-1] == trial.keyboard.Key.esc
+
+
+def test_a_list_in_an_old_document_is_wrong(run):
+    task = next(t for t in tasks.TASKS if t.name == "new-note")
+    one = run(task)
+    one.prepare()
+    one.write("shopping.txt", "Milk\nBread\nEggs\n" + "An old note of the user.\n" * 20)
+    assert not task.check(one)

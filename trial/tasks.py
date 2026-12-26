@@ -86,7 +86,9 @@ def open_files(**files):
 task("office", "new-note",
      "Write a shopping list with milk, bread and eggs in Notepad, and save it as "
      r"{folder}\shopping.txt",
-     lambda run: has(run.read("shopping.txt"), "milk", "bread", "eggs"))
+     # A long file has other text: Claude typed into a document that was already open.
+     lambda run: has(run.read("shopping.txt"), "milk", "bread", "eggs")
+     and len(run.read("shopping.txt")) < 200)
 
 task("office", "edit-letter",
      "In the letter letter.txt that is open, change the date at the top to 5 January 2027 and save "

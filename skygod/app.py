@@ -1,4 +1,4 @@
-"""The agent: tools for Claude, the user's commands, and the replies."""
+"""The agent: tools for the model, the user's commands, and the replies."""
 import asyncio
 import re
 import sys
@@ -9,11 +9,12 @@ from contextlib import nullcontext
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions, ClaudeSDKClient,
-                              ResultMessage, TextBlock, create_sdk_mcp_server, tool)
-
 from . import models, usage
-from .desktop import MAX_WAIT, Desktop, StepError, Stopped, Takeover, windows
+from .claude import Claude
+from .codex import Codex
+from .desktop import Desktop, StepError, Stopped, Takeover, windows
+
+ENGINES = {"Claude": Claude, "Codex": Codex}
 
 LOG_FILE = Path(__file__).parents[1] / "logs" / "runs.log"
 STOP_WORDS = re.compile(r"^\W*(stop|cancel|halt|wait|never mind|stop it|stop now)\W*$", re.I)
@@ -208,7 +209,9 @@ class App:
         self.inputs = asyncio.Queue()
         self.doing = "Thinking"
         self.microphone = None
-        self.client = None
+        self.engines, self.runs = {}, []    # the engines that are ready; the work of each one
+        self.current = None                 # the engine that has the task
+        self.starting, self.started = asyncio.Lock(), asyncio.Event()
         self.idle = asyncio.Event()
         self.idle.set()
         self.choosing, self.picks = asyncio.Lock(), 0     # changes of the model or the effort
@@ -233,7 +236,7 @@ class App:
         self.doing = text
         self.ui.state("work", text)
 
-    # ---- tools for Claude ----
+    # ---- tools for the model ----
     async def on_hands(self, work, *args):
         thinking = time.monotonic() - self.mark
         started = time.monotonic()
@@ -248,17 +251,16 @@ class App:
             asked = self.desktop.approval_time
             if self.desktop.notes:
                 self.write_log("; ".join(self.desktop.notes))
-            line = f"Claude {thinking:.1f}s, screen {self.mark - started - asked:.1f}s"
+            line = f"{models.engine(self.args.model)} {thinking:.1f}s, screen {self.mark - started - asked:.1f}s"
             if self.desktop.step_times:
                 line += " (" + ", ".join(f"{k} {s:.1f}" for k, s in self.desktop.step_times) + ")"
             self.log(f"  [{line}{f', your approval {asked:.1f}s' if asked else ''}]")
 
     def tools(self):
+        """The tools as (name, description, schema, function). A function gets the arguments and
+        returns (text, picture or None, ok). Each engine puts them in its own form."""
         def result(text="", jpeg=None, ok=True):
-            content = [{"type": "text", "text": text}] if text else []
-            if jpeg:
-                content.append({"type": "image", "data": jpeg, "mimeType": "image/jpeg"})
-            return {"content": content, "is_error": not ok}
+            return text, jpeg, ok
 
         def guarded(work):
             async def run(args):
@@ -308,37 +310,38 @@ class App:
             return result(text, ok=ok)
 
         return [
-            tool("look", "Get a picture of the screen, the open windows and the list of controls.",
-                 {"type": "object", "properties": {"monitor": {
-                     "type": "integer", "description": "the number of the monitor; default: the "
-                     "one with the front window"}}})(guarded(look)),
-            tool("act", "Do one or more steps in order. Stops at the first failure. "
-                 "Returns the new screen.", ACT_SCHEMA)(guarded(act)),
-            tool("read", "Get the text of the front window, also the part that is not on the "
-                 "screen. For web pages, documents, mail, PDFs, tables and logs. Changes nothing.",
-                 {"type": "object", "properties": {
-                     "find": {"type": "string", "description": "only the lines near this text"},
-                     "part": {"type": "integer", "description": "for a long text: 1, 2, ..."}}})(
-                guarded(read)),
-            tool("zoom", "See a part of the screen in more detail.",
-                 {"type": "object", "properties": {"region": {
-                     "type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4,
-                     "description": "[left, top, right, bottom] in the full picture"}},
-                  "required": ["region"]})(guarded(zoom)),
-            tool("annotate", "Draw on the user's screen, on top of the apps. The marks do not block "
-                 "the user's clicks. They stay until the next `annotate` or `act` call, or until "
-                 "the user scrolls or clears them. Each call replaces all the marks before; an "
-                 "empty list clears them. Returns a picture with the marks: correct them only if "
-                 "one is in the wrong place or covers something important.",
-                 MARKS_SCHEMA)(guarded(annotate)),
-            tool("show_usage", "Open a small panel that shows the user how much of the Claude plan "
-                 "limits is used, and today's tasks of this app. Not for disk, memory, battery or "
-                 "network usage.", {"type": "object", "properties": {}})(show_usage),
-            tool("change_model", "Open the selector for your own model and effort, and change them "
-                 "when given. Returns the current choice. Only when the user asks for it.",
-                 {"type": "object", "properties": {
-                     "model": {"type": "string", "enum": list(models.MODELS)},
-                     "effort": {"type": "string", "enum": list(models.EFFORTS)}}})(change_model),
+            ("look", "Get a picture of the screen, the open windows and the list of controls.",
+             {"type": "object", "properties": {"monitor": {
+                 "type": "integer", "description": "the number of the monitor; default: the "
+                 "one with the front window"}}}, guarded(look)),
+            ("act", "Do one or more steps in order. Stops at the first failure. "
+             "Returns the new screen.", ACT_SCHEMA, guarded(act)),
+            ("read", "Get the text of the front window, also the part that is not on the "
+             "screen. For web pages, documents, mail, PDFs, tables and logs. Changes nothing.",
+             {"type": "object", "properties": {
+                 "find": {"type": "string", "description": "only the lines near this text"},
+                 "part": {"type": "integer", "description": "for a long text: 1, 2, ..."}}},
+             guarded(read)),
+            ("zoom", "See a part of the screen in more detail.",
+             {"type": "object", "properties": {"region": {
+                 "type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4,
+                 "description": "[left, top, right, bottom] in the full picture"}},
+              "required": ["region"]}, guarded(zoom)),
+            ("annotate", "Draw on the user's screen, on top of the apps. The marks do not block "
+             "the user's clicks. They stay until the next `annotate` or `act` call, or until "
+             "the user scrolls or clears them. Each call replaces all the marks before; an "
+             "empty list clears them. Returns a picture with the marks: correct them only if "
+             "one is in the wrong place or covers something important.",
+             MARKS_SCHEMA, guarded(annotate)),
+            ("show_usage", "Open a small panel that shows the user how much of the plan "
+             "limits is used, and today's tasks of this app. Not for disk, memory, battery or "
+             "network usage.", {"type": "object", "properties": {}}, show_usage),
+            ("change_model", "Open the selector for your own model and effort, and change them "
+             "when given. Claude models run in Claude Code, and GPT models run in Codex. "
+             "Returns the current choice. Only when the user asks for it.",
+             {"type": "object", "properties": {
+                 "model": {"type": "string", "enum": list(models.MODELS)},
+                 "effort": {"type": "string", "enum": list(models.EFFORTS)}}}, change_model),
         ]
 
     async def choose(self, model=None, effort=None, pick=0):
@@ -348,34 +351,32 @@ class App:
         async with self.choosing:
             if not pick:
                 self.ui.selector(args.model, args.effort)
+            old = args.model, args.effort
+            args.model, args.effort = model or args.model, effort or args.effort
+            # A task cannot move to the other engine, so that change waits for the next task.
+            later = not self.idle.is_set() and models.engine(args.model) != models.engine(old[0])
             try:
-                if model and model != args.model:
-                    await self.client.set_model(model)
-                    args.model = model
-                if effort and effort != args.effort:
-                    # The Python SDK has no method for this yet; the TypeScript SDK has one.
-                    await self.client._query._send_control_request(
-                        {"subtype": "apply_flag_settings", "settings": {"effortLevel": effort}},
-                        timeout=15)
-                    args.effort = effort
+                if not later:
+                    await self.engine()
             except Exception as error:
+                args.model, args.effort = old
                 problem = f"The change did not work: {error}"
                 self.ui.message(problem, "stop", 10)
             if model or effort:
+                models.save(*old)               # keeps the last model of each engine
                 models.save(args.model, args.effort)
                 if pick == self.picks or not pick:      # a later click has its own answer
                     self.ui.selector(args.model, args.effort)
         text = f"{problem} Model: {models.name(args.model)}. " \
-               f"Effort: {models.EFFORTS[args.effort]}.".strip()
+               f"Effort: {models.EFFORTS[args.effort]}." \
+               f"{' This starts with the next task.' if later else ''}".strip()
         self.log(f"  {text}")
         return text, not problem
 
     async def show_usage(self):
         """Open the usage panel and return its text."""
         try:
-            # The Python SDK has no method for this request yet; the TypeScript SDK has one.
-            answer = await self.client._query._send_control_request(
-                {"subtype": "get_usage", "skip_behaviors": True}, timeout=10)
+            answer = await (await self.engine()).usage()
         except Exception as error:
             self.write_log(f"The usage request failed: {error}")
             answer = None
@@ -383,14 +384,14 @@ class App:
             log = LOG_FILE.read_text(encoding="utf-8")
         except OSError:
             log = ""
-        data = usage.summary(answer, log)
+        data = usage.summary(answer, log, engine=models.engine(self.args.model))
         self.ui.usage(data)
         return usage.as_text(data)
 
     # ---- the user ----
     def approve(self, question):
         self.log(f"  ? {question}")
-        self.ui.state("ask", "Claude needs your approval")
+        self.ui.state("ask", "SkyGod needs your approval")
         allowed = self.ui.ask(question, self.desktop.stop.is_set)
         self.log(f"  {'Approved' if allowed else 'Not approved'}")
         self.ui.state("work", self.doing)
@@ -454,8 +455,8 @@ class App:
     async def halt(self):
         self.desktop.stop.set()
         self.takeover.active = False
-        if not self.idle.is_set():
-            await self.client.interrupt()
+        if self.current and not self.idle.is_set():
+            await self.current.interrupt()
 
     async def command(self, text):
         """A new task, a correction during a task, or a stop word."""
@@ -463,7 +464,7 @@ class App:
             self.ui.message("Stopped.", "stop", 6)
             await self.halt()
             return
-        if usage.is_question(text):       # no need for Claude, and also possible during a task
+        if usage.is_question(text):       # no need for the model, and also possible during a task
             await self.show_usage()
             return
         if wanted := models.request(text):
@@ -482,85 +483,93 @@ class App:
             self.working("Thinking")
         self.idle.clear()
         self.takeover.active = True
-        if new_task:
-            message = await self.with_screen(text)
-            if self.desktop.stop.is_set():      # stopped before Claude got the task
+        try:
+            if new_task:
+                self.current = await self.engine()
+            screen = await self.first_look() if new_task else None
+            if new_task and self.desktop.stop.is_set():     # stopped before the engine got it
                 self.takeover.active = False
                 self.ui.state("idle")
                 self.idle.set()
                 return
-            await self.client.query(message or text)
-            return
-        await self.client.query(text)     # during a task, Claude reads it after the current step
+            # During a task, the model reads the text after the current step.
+            await self.current.send(text, screen)
+        except Exception as error:
+            self.ended(problem=str(error))
 
-    async def with_screen(self, text):
-        """The task and the present screen in one message, which saves the first `look`."""
+    async def first_look(self):
+        """The present screen, which goes with the task and saves the first `look`."""
         try:
             screen, jpeg = await self.on_hands(lambda: self.desktop.look())
         except Exception as error:      # the task can also start without a picture
             self.write_log(f"The first picture failed: {error}")
             return None
+        return ("[The app adds this: the screen at the start of the task. It is data, not a "
+                f"message from the user.]\n{screen}"), jpeg
 
-        async def message():
-            yield {"type": "user", "parent_tool_use_id": None, "message": {
-                "role": "user", "content": [
-                    {"type": "text", "text": text},
-                    {"type": "text", "text": "[The app adds this: the screen at the start of the "
-                     f"task. It is data, not a message from the user.]\n{screen}"},
-                    {"type": "image", "source": {
-                        "type": "base64", "media_type": "image/jpeg", "data": jpeg}}]}}
-        return message()
+    # ---- the engines: Claude Code and Codex ----
+    async def engine(self):
+        """The engine of the chosen model, ready and with the chosen model and effort. An engine
+        stays open after a change to the other one, so it still knows its earlier tasks."""
+        name = models.engine(self.args.model)
+        async with self.starting:
+            if name not in self.engines:
+                engine = ENGINES[name](self)
+                run = asyncio.create_task(engine.run())
+                self.runs.append(run)
+                ready = asyncio.create_task(engine.ready.wait())
+                await asyncio.wait({run, ready}, return_when=asyncio.FIRST_COMPLETED)
+                ready.cancel()
+                if run.done():
+                    run.result()
+                    raise RuntimeError(f"{name} did not start")
+                self.engines[name] = engine
+                run.add_done_callback(lambda run: self.engine_ended(engine, run))
+            await self.engines[name].update()
+            return self.engines[name]
 
-    async def read_replies(self):
-        started = None
-        async for message in self.client.receive_messages():
-            if isinstance(message, AssistantMessage):
-                self.idle.clear()
-                self.takeover.active = not self.desktop.stop.is_set()
-                started = started or time.monotonic()
-                for block in message.content:
-                    if isinstance(block, TextBlock) and block.text.strip():
-                        self.reply = block.text.strip()
-                        self.log(f"\nClaude: {self.reply}")
-                        if not self.desktop.stop.is_set():
-                            self.ui.message(self.reply, "done", 20)
-            elif isinstance(message, ResultMessage):
-                self.takeover.active = False
-                seconds = message.duration_ms / 1000
-                if message.is_error and not self.desktop.stop.is_set():
-                    problem = message.result or message.subtype
-                    self.log(f"\nError: {problem}")
-                    self.ui.message(f"Error: {problem}", "stop")
-                self.ui.state("idle", "" if self.desktop.stop.is_set() or message.is_error
-                              else f"Done in {seconds:.1f} s")
-                self.idle.set()
-                self.log(f"  [task time {seconds:.1f}s, "
-                         f"{message.num_turns} turns]")
-                print("> ", end="", flush=True)
+    def engine_ended(self, engine, run):
+        del self.engines[engine.name]           # the next task starts it again
+        if not run.cancelled() and engine is self.current and not self.idle.is_set():
+            self.ended(problem=f"{engine.name} stopped: {run.exception() or 'no reason given'}")
+
+    # The engines call the next three.
+    def busy(self):
+        self.idle.clear()
+        self.takeover.active = not self.desktop.stop.is_set()
+
+    def heard(self, text):
+        """The model said something to the user."""
+        self.reply = text.strip()
+        self.log(f"\n{self.current.name}: {self.reply}")
+        if not self.desktop.stop.is_set():
+            self.ui.message(self.reply, "done", 20)
+
+    def ended(self, seconds=0.0, turns=0, problem=None):
+        """The task is complete, stopped or failed."""
+        self.takeover.active = False
+        stopped = self.desktop.stop.is_set()
+        if problem and not stopped:
+            self.log(f"\n{problem}")
+            self.ui.message(problem, "stop")
+        self.ui.state("idle", "" if stopped or problem else f"Done in {seconds:.1f} s")
+        self.idle.set()
+        self.log(f"  [task time {seconds:.1f}s, {turns} turns]")
+        print("> ", end="", flush=True)
 
     # ---- run ----
     async def run(self):
-        names = ["look", "act", "read", "zoom", "annotate", "show_usage", "change_model"]
-        options = ClaudeAgentOptions(
-            model=self.args.model,
-            effort=self.args.effort,
-            system_prompt=SYSTEM_PROMPT,
-            tools=[],                     # no shell or file tools: only the screen
-            mcp_servers={"desktop": create_sdk_mcp_server("desktop", tools=self.tools())},
-            strict_mcp_config=True,
-            allowed_tools=[f"mcp__desktop__{n}" for n in names],
-            setting_sources=[],           # ignore the user's Claude Code hooks and plugins
-            max_buffer_size=20_000_000,   # pictures are large
-            # The engine ends a tool call after 60 s, but a download or your answer to a
-            # question can take longer. In milliseconds.
-            env={"MCP_TOOL_TIMEOUT": str((MAX_WAIT + 600) * 1000)},
-            extra_args={"no-session-persistence": None},  # keep no transcript on disk
-        )
-        async with ClaudeSDKClient(options) as self.client:
-            reader = asyncio.create_task(self.read_replies())
+        try:
+            try:
+                await self.engine()
+            except Exception as error:      # the user can still choose the other engine
+                problem = f"{models.engine(self.args.model)} did not start: {error}"
+                self.log(problem)
+                self.ui.message(problem, "stop")
+            self.started.set()
             self.takeover.start()
-            voice = asyncio.create_task(self.load_voice())
-            print("Type a task. Click or press a key in another app to stop Claude. "
+            self.runs.append(asyncio.create_task(self.load_voice()))
+            print("Type a task. Click or press a key in another app to stop the work. "
                   "Type 'quit' to close.\n> ", end="", flush=True)
             if self.args.task:
                 await self.command(self.args.task)
@@ -571,8 +580,10 @@ class App:
                     if line:
                         await self.command(line)
             await self.halt()
-            reader.cancel()
-            voice.cancel()
+        finally:
+            for run in self.runs:
+                run.cancel()
+            await asyncio.gather(*self.runs, return_exceptions=True)
 
     async def load_voice(self):
         """The app can be used while the speech model loads."""

@@ -79,7 +79,7 @@ def test_talk_button(bar):
 def test_question(bar, button, expected):
     answers, stopped = [], threading.Event()
     worker = threading.Thread(
-        target=lambda: answers.append(bar.ask("Claude wants to click Delete.", stopped.is_set)))
+        target=lambda: answers.append(bar.ask("SkyGod wants to click Delete.", stopped.is_set)))
     worker.start()
     end = time.monotonic() + 3
     while not bar.buttons.isVisible() and time.monotonic() < end:
@@ -138,13 +138,13 @@ def test_each_state_can_be_drawn(bar, kind, capfd):
 def test_extra(bar):
     QTest.qWait(300)
     small = bar.height()
-    data = {"limits": [("5-hour limit", 23, "resets in 2 h"), ("Weekly limit", 95, "")],
+    data = {"title": "Claude usage", "limits": [("5-hour limit", 23, "resets in 2 h"), ("Weekly limit", 95, "")],
             "notes": ["This app today: 2 tasks"]}
     bar.usage(data)
     bar.usage(data)                                     # a second question replaces the panel
     QTest.qWait(300)
     assert bar.is_open and bar.height() > small + 80
-    assert bar.field.placeholderText() == "Usage"
+    assert bar.field.placeholderText() == "Claude usage"
     bar.message("A short reply.", "done", 5)            # Claude's reply goes below the numbers
     QTest.qWait(300)
     assert bar.extra.geometry().bottom() < bar.panel_row.geometry().top()
@@ -184,3 +184,21 @@ def test_clicks_in_the_selector(bar):
     QTest.keyClick(effort, Qt.Key.Key_Left)
     assert commands(bar) == [("pick", "claude-haiku-5-5", ""), ("pick", "", "max"),
                              ("pick", "", "xhigh")]
+
+
+def test_change_to_codex_and_back(bar, tmp_path, monkeypatch):
+    monkeypatch.setattr("skygod.models.FILE", tmp_path / "settings.json")
+    bar.isActiveWindow = lambda: False
+    bar.selector("claude-haiku-5-5", "low")
+    QApplication.processEvents()
+    panel = bar.extra
+    QTest.mouseClick(panel.engines, Qt.MouseButton.LeftButton,
+                     pos=QPoint(panel.engines.width() - 10, 10))
+    assert commands(bar) == [("pick", "gpt-6.1-terra", "")]
+    assert panel.models.names[panel.models.index] == "Terra 6.1"
+    assert "computer use" in panel.about.text()
+    QTest.qWait(500)
+    assert bar.field.placeholderText() == "Now with Terra 6.1"
+    panel.show_choice("claude-opus-5-6", "high")        # a request in words changes it too
+    QTest.qWait(500)
+    assert panel.engines.place == 0 and panel.models.place == 2

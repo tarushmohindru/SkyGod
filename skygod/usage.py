@@ -1,14 +1,15 @@
-"""The usage panel: the limits of the Claude plan, and the tasks of this app today."""
+"""The usage panel: the limits of the Claude or ChatGPT plan, and the tasks of this app today."""
 import re
 from datetime import datetime, timezone
 
-# Only complete questions about Claude's usage. For all other words, such as "disk usage",
-# Claude decides.
+# Only complete questions about the usage of the model. For all other words, such as
+# "disk usage", the model decides.
 QUESTION = re.compile(r"""^\W*
-    (?:(?:hey|ok|okay|please|claude|sky\s?god|can\syou|could\syou)[\s,]+)*
+    (?:(?:hey|ok|okay|please|claude|codex|sky\s?god|can\syou|could\syou)[\s,]+)*
     (?:show|open|check|see|display|view|tell|give|what'?s|what\sis|what\sare|how\s(?:much|many)
        |how\sis)?
-    (?:\s*\b(?:me|is|are|of|your|my|the|our|its|claude'?s?|sky\s?god'?s?|current|plan|total|weekly
+    (?:\s*\b(?:me|is|are|of|your|my|the|our|its|claude'?s?|codex'?s?|sky\s?god'?s?
+        |current|plan|total|weekly
         |remaining|usage|limits?|quota)\b)*
     \s*\b(?:usage|limits?|quota)\b
     (?:\s+(?:left|panel|today|now|right\snow|so\sfar|please|this\sweek|is\sleft|are\sleft|remaining
@@ -53,10 +54,8 @@ def today(log, now):
     return tasks, seconds
 
 
-def summary(answer, log, now=None):
-    """Return {"limits": [(name, percent, when it resets)], "notes": [text]}.
-    `answer` is Claude Code's reply to `get_usage`, or None when it gave no reply."""
-    now = now or datetime.now(timezone.utc)
+def claude_limits(answer, now):
+    """`answer` is Claude Code's reply to `get_usage`, or None when it gave no reply."""
     windows = (answer or {}).get("rate_limits") or {}
     rows = [(name, windows.get(key)) for key, name in LIMITS]
     rows += [(f"Weekly, {w.get('display_name')}", w) for w in windows.get("model_scoped") or []]
@@ -74,10 +73,35 @@ def summary(answer, log, now=None):
             notes.append(f"Since the app started: about ${cost:.2f} (estimate).")
         else:
             notes.append("Claude did not send the plan limits. Try again in a minute.")
+    return limits, notes
+
+
+def codex_limits(answer, now):
+    """`answer` is Codex's reply to `account/rateLimits/read`, or None when it gave no reply."""
+    answer, limits = answer or {}, []
+    plans = answer.get("rateLimitsByLimitId") or {"codex": answer.get("rateLimits")}
+    for plan in filter(None, plans.values()):
+        for window in filter(None, (plan.get("primary"), plan.get("secondary"))):
+            hours = (window.get("windowDurationMins") or 0) / 60
+            name = ("Weekly limit" if hours == 168 else f"{hours / 24:.0f}-day limit" if hours > 24
+                    else f"{hours:.0f}-hour limit" if hours else "Plan limit")
+            if plan.get("limitName"):
+                name += f", {plan['limitName']}"
+            when = window.get("resetsAt")
+            when = datetime.fromtimestamp(when, timezone.utc).isoformat() if when else ""
+            limits.append((name, window["usedPercent"], resets(when, now)))
+    return limits, [] if limits else [
+        "Codex did not send plan limits. They show only when you sign in with ChatGPT."]
+
+
+def summary(answer, log, now=None, engine="Claude"):
+    """Return {"title": text, "limits": [(name, percent, when it resets)], "notes": [text]}."""
+    now = now or datetime.now(timezone.utc)
+    limits, notes = (codex_limits if engine == "Codex" else claude_limits)(answer, now)
     tasks, seconds = today(log, now.astimezone())
     notes.append(f"This app today: {tasks} {'task' if tasks == 1 else 'tasks'}, "
                  f"{duration(seconds)} of work")
-    return {"limits": limits, "notes": notes}
+    return {"title": f"{engine} usage", "limits": limits, "notes": notes}
 
 
 def as_text(data):

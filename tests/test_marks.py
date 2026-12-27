@@ -12,9 +12,9 @@ from PySide6.QtCore import QPoint, QRectF, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
-from skydive.desktop import Desktop, StepError, Takeover
-from skydive.marks import Marks
-from skydive.window import Bar
+from skygod.desktop import Desktop, StepError, Takeover
+from skygod.marks import Marks
+from skygod.window import Bar
 
 SAVE = ("button", "Save", (100, 200, 180, 230))
 MONITOR = {"left": 0, "top": 0, "width": 800, "height": 800}     # the screen that Qt simulates
@@ -34,7 +34,7 @@ def qt():
 
 
 def test_marks_get_real_places(desktop, monkeypatch):
-    monkeypatch.setattr("skydive.desktop.VIEW_WIDTH", 640)
+    monkeypatch.setattr("skygod.desktop.VIEW_WIDTH", 640)
     desktop.look()
     scale = desktop.scale
     assert scale > 1
@@ -145,7 +145,7 @@ def test_bar_shows_a_button_that_clears_the_marks(qt, how):
 
 def test_marks_hide_while_a_different_window_is_in_front(qt, monkeypatch):
     windows = mock.MagicMock()
-    monkeypatch.setattr("skydive.window.windows", windows)
+    monkeypatch.setattr("skygod.window.windows", windows)
     windows.other_front_window.return_value = 1
     bar = Bar()
     bar.show()

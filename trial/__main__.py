@@ -22,10 +22,10 @@ from pathlib import Path
 
 from pynput import keyboard
 
-from skydive import app as app_module
-from skydive import models
-from skydive.app import App, Console
-from skydive.desktop import windows
+from skygod import app as app_module
+from skygod import models
+from skygod.app import App, Console
+from skygod.desktop import windows
 
 from .tasks import TASKS, Task
 

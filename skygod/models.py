@@ -13,7 +13,7 @@ MODELS = {      # the selector shows these: name, short description
 EFFORTS = {"low": "Low", "medium": "Medium", "high": "High", "xhigh": "Extra high", "max": "Max"}
 DEFAULT = ("claude-sonnet-5-6", "low")
 
-_POLITE = r"^\W*(?:(?:hey|ok|okay|please|claude|skydive|can you|could you|i want to|let'?s)[\s,]+)*"
+_POLITE = r"^\W*(?:(?:hey|ok|okay|please|claude|sky\s?god|can you|could you|i want to|let'?s)[\s,]+)*"
 _CHANGE = r"(?:change|switch|set|swap|move|go|use|select|choose|pick|put|make)"
 _MODEL = (r"(?:claude\s+)?(?P<family>haiku|sonnet|opus|fable)"
           r"(?:\s*(?P<version>\d(?:[.\s-]\d)?))?(?:\s+model)?")

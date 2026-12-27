@@ -5,10 +5,10 @@ from datetime import datetime, timezone
 # Only complete questions about Claude's usage. For all other words, such as "disk usage",
 # Claude decides.
 QUESTION = re.compile(r"""^\W*
-    (?:(?:hey|ok|okay|please|claude|skydive|can\syou|could\syou)[\s,]+)*
+    (?:(?:hey|ok|okay|please|claude|sky\s?god|can\syou|could\syou)[\s,]+)*
     (?:show|open|check|see|display|view|tell|give|what'?s|what\sis|what\sare|how\s(?:much|many)
        |how\sis)?
-    (?:\s*\b(?:me|is|are|of|your|my|the|our|its|claude'?s?|skydive'?s?|current|plan|total|weekly
+    (?:\s*\b(?:me|is|are|of|your|my|the|our|its|claude'?s?|sky\s?god'?s?|current|plan|total|weekly
         |remaining|usage|limits?|quota)\b)*
     \s*\b(?:usage|limits?|quota)\b
     (?:\s+(?:left|panel|today|now|right\snow|so\sfar|please|this\sweek|is\sleft|are\sleft|remaining

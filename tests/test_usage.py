@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from skydive.usage import as_text, is_question, summary, today
+from skygod.usage import as_text, is_question, summary, today
 
 NOW = datetime(2026, 12, 26, 12, 0, tzinfo=timezone.utc)
 LOG = """\
@@ -17,7 +17,8 @@ LOG = """\
 
 @pytest.mark.parametrize("text", [
     "usage", "/usage", "Show me your usage", "How much usage do I have left?",
-    "Claude, show my usage limits", "Can you show me your usage today?", "what are my limits"])
+    "Claude, show my usage limits", "Can you show me your usage today?", "what are my limits",
+    "SkyGod, show my usage", "Hey Sky God, what is my usage?"])
 def test_questions_about_usage(text):
     assert is_question(text)
 

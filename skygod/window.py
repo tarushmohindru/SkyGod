@@ -189,7 +189,7 @@ class Bar(QWidget):
         super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.Tool
                          | Qt.WindowType.WindowStaysOnTopHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.setWindowTitle("Skydive clone")
+        self.setWindowTitle("SkyGod")
         self.setStyleSheet(STYLE)
         self.talk_key = talk_key
         self.app = None                     # set when the agent is ready

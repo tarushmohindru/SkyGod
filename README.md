@@ -1,4 +1,4 @@
-# Skydive clone, with Claude
+# SkyGod
 
 Claude controls your Windows desktop by voice or text. Claude Code is the engine, through the
 [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview).
@@ -6,10 +6,10 @@ Claude controls your Windows desktop by voice or text. Claude Code is the engine
 ## Set up (Windows, Python 3.10 or later)
 
 ```powershell
-cd C:\Usable\code\skyclaude
+cd <the folder of this app>
 py -m venv .venv
 .venv\Scripts\python -m pip install -r requirements.txt
-.venv\Scripts\python -m skydive --check
+.venv\Scripts\python -m skygod --check
 ```
 
 `--check` captures the screen, lists the windows and the controls, and measures the length of the text
@@ -24,7 +24,7 @@ against your plan limits. If you give this app to other people, they must use AP
 Double-click `start.cmd`, or run:
 
 ```powershell
-.venv\Scripts\python -m skydive
+.venv\Scripts\python -m skygod
 ```
 
 A bar opens at the top of the screen.
@@ -64,7 +64,7 @@ screen show the marks.
 
 Options:
 
-- `"Open Notepad and write a haiku"` after `skydive` does one task and then closes.
+- `"Open Notepad and write a haiku"` after `skygod` does one task and then closes.
 - `--model claude-opus-5-6 --effort low` sets the model or the effort for this start. Without them, the
   app uses your last choice in the selector, which it keeps in `settings.json`. The first time, it is
   Sonnet 5.6 with low effort.
@@ -136,4 +136,4 @@ so each question gets the answer no. The results are in `logs\trials.csv`. Some 
 that has tkinter. `tests/test_agent.py` runs the real Claude Code engine with a scripted model.
 
 The font in the bar is Geist, by Vercel. Its license (SIL Open Font License 1.1) is in
-`skydive/fonts/Geist-LICENSE.txt`.
+`skygod/fonts/Geist-LICENSE.txt`.

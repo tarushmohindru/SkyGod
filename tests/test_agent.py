@@ -10,8 +10,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from skydive import models
-from skydive.app import App, Console, explain
+from skygod import models
+from skygod.app import App, Console, explain
 
 
 class ScriptedModel:
@@ -98,8 +98,8 @@ def run(monkeypatch, tmp_path):
         if name.startswith(("CLAUDE", "ANTHROPIC")):
             monkeypatch.delenv(name)
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
-    monkeypatch.setattr("skydive.app.LOG_FILE", tmp_path / "logs" / "runs.log")
-    monkeypatch.setattr("skydive.models.FILE", tmp_path / "settings.json")
+    monkeypatch.setattr("skygod.app.LOG_FILE", tmp_path / "logs" / "runs.log")
+    monkeypatch.setattr("skygod.models.FILE", tmp_path / "settings.json")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
     monkeypatch.setenv("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
 

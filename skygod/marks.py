@@ -97,7 +97,7 @@ class Marks(QWidget):
                          | flags.WindowTransparentForInput | flags.WindowDoesNotAcceptFocus)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
-        self.setWindowTitle("Skydive marks")
+        self.setWindowTitle("SkyGod marks")
         corner = monitor["left"], monitor["top"]
         screen = next((s for s in QApplication.screens()
                        if s.geometry().topLeft().toTuple() == corner), QApplication.primaryScreen())

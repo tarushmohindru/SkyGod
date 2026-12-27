@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from skydive.desktop import (RISKY_NAME, Desktop, StepError, Stillness, Stopped, Takeover, find_named,
+from skygod.desktop import (RISKY_NAME, Desktop, StepError, Stillness, Stopped, Takeover, find_named,
                              parse_keys)
 from pynput import keyboard
 
@@ -82,7 +82,7 @@ def test_batch_stops_at_first_failure(window):
 
 
 def test_point_scales_to_real_pixels(window, monkeypatch):
-    monkeypatch.setattr("skydive.desktop.VIEW_WIDTH", 640)
+    monkeypatch.setattr("skygod.desktop.VIEW_WIDTH", 640)
     desktop = make(window)
     desktop.look()
     assert desktop.scale == 2
@@ -130,7 +130,7 @@ def test_keys_that_leave_a_terminal_need_no_approval(keys, asks):
 
 def test_open_accepts_only_web_addresses(monkeypatch):
     opened = []
-    monkeypatch.setattr("skydive.desktop.webbrowser.open", opened.append)
+    monkeypatch.setattr("skygod.desktop.webbrowser.open", opened.append)
     monkeypatch.setattr(Desktop, "_wait_for_page", lambda self, title, before: None)
     desktop = make()
     assert desktop.act([{"do": "open", "url": "youtube.com/feed/history"}])[2]
@@ -143,7 +143,7 @@ def test_open_accepts_only_web_addresses(monkeypatch):
 def test_open_waits_until_the_page_has_its_controls(monkeypatch):
     """The page gets its title at 0.3 s, and its controls from 0.6 s to 1.2 s."""
     opened = []
-    monkeypatch.setattr("skydive.desktop.webbrowser.open",
+    monkeypatch.setattr("skygod.desktop.webbrowser.open",
                         lambda url: opened.append(time.monotonic()))
 
     def age():
@@ -181,7 +181,7 @@ def frames(paint, count=60):
     """Feed made frames at 20 per second of made-up time. Return the still time at each frame."""
     clock, seen = [0.0], []
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr("skydive.desktop.time.monotonic", lambda: clock[0])
+        patch.setattr("skygod.desktop.time.monotonic", lambda: clock[0])
         still = Stillness(np.zeros((90, 160), np.int16))
         for i in range(count):
             clock[0] += 0.05

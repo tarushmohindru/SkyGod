@@ -12,9 +12,9 @@ from PySide6.QtGui import QColor
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
-from skydive import glass
-from skydive.style import SOFT, TEXT
-from skydive.window import MESSAGE_COLOURS, SHADOW, Bar
+from skygod import glass
+from skygod.style import SOFT, TEXT
+from skygod.window import MESSAGE_COLOURS, SHADOW, Bar
 
 
 def light(colour):

@@ -1,7 +1,7 @@
 import pytest
 
-from skydive import models
-from skydive.models import request
+from skygod import models
+from skygod.models import request
 
 HAIKU, SONNET, OPUS, FABLE = models.MODELS
 
@@ -16,7 +16,7 @@ def test_requests_that_open_the_selector(text):
 @pytest.mark.parametrize("text,wanted", [
     ("Change the model to Opus", (OPUS, None)), ("Switch to haiku.", (HAIKU, None)),
     ("change your model to Claude Sonnet 5.6", (SONNET, None)), ("Use Fable", (FABLE, None)),
-    ("change it to opus please", (OPUS, None)),
+    ("change it to opus please", (OPUS, None)), ("Hey Sky God, use Opus", (OPUS, None)),
     ("set the model to opus with high effort", (OPUS, "high")),
     ("switch to opus and set the effort to extra high", (OPUS, "xhigh")),
     ("set the effort to maximum", (None, "max")), ("use low effort", (None, "low"))])

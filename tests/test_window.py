@@ -13,8 +13,8 @@ from PySide6.QtGui import QFont, QFontInfo
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
-from skydive.style import font
-from skydive.window import HINT, WIDE, Bar
+from skygod.style import font
+from skygod.window import HINT, WIDE, Bar
 
 
 class FakeApp:

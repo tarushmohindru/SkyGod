@@ -1,4 +1,4 @@
-"""Skydive clone: Claude Code controls the desktop, by voice or by text."""
+"""SkyGod: Claude Code controls the desktop, by voice or by text."""
 import argparse
 import asyncio
 import threading
@@ -42,7 +42,7 @@ async def run_in_terminal(args):
 
 
 def main():
-    parser = argparse.ArgumentParser(prog="skydive", description=__doc__)
+    parser = argparse.ArgumentParser(prog="skygod", description=__doc__)
     parser.add_argument("task", nargs="?", help="do one task, then close")
     parser.add_argument("--model", help="default: the last choice in the selector")
     parser.add_argument("--effort", choices=list(models.EFFORTS))

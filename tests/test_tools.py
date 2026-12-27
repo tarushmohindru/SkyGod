@@ -10,8 +10,8 @@ from unittest import mock
 
 import pytest
 
-from skydive import desktop as module
-from skydive.desktop import MAX_ELEMENTS, MAX_TEXT, Desktop, StepError, find_named, find_window
+from skygod import desktop as module
+from skygod.desktop import MAX_ELEMENTS, MAX_TEXT, Desktop, StepError, find_named, find_window
 
 SCREEN = (0, 0, 1280, 720)
 
@@ -400,15 +400,15 @@ def test_the_picture_shows_the_monitor_of_the_front_window(system):
 @pytest.fixture
 def real(monkeypatch):
     if sys.platform == "win32":
-        pytest.skip("simulated; on Windows, `python -m skydive --check` reads the real one")
+        pytest.skip("simulated; on Windows, `python -m skygod --check` reads the real one")
     import ctypes
     monkeypatch.setattr(ctypes, "WinDLL", mock.MagicMock(), raising=False)
     monkeypatch.setattr(ctypes, "WINFUNCTYPE", ctypes.CFUNCTYPE, raising=False)
-    windows = importlib.import_module("skydive.windows")
+    windows = importlib.import_module("skygod.windows")
     monkeypatch.setattr(windows, "_front", lambda: 7)
     monkeypatch.setattr(windows, "_windows_to_read", lambda: [7])
     yield windows
-    sys.modules.pop("skydive.windows")
+    sys.modules.pop("skygod.windows")
 
 
 class Item:

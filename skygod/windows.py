@@ -685,7 +685,7 @@ def text_for_clipboard(text):
 def ask_yes_no(question):
     # Yes/No, warning icon, "No" is the default, always on top.
     flags = 0x4 | 0x30 | 0x100 | 0x40000 | 0x10000
-    return user32.MessageBoxW(None, question, "Skydive clone: allow this?", flags) == 6
+    return user32.MessageBoxW(None, question, "SkyGod: allow this?", flags) == 6
 
 
 def caps_lock_on():

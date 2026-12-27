@@ -1,12 +1,11 @@
-"""The model selector: a row for Claude or Codex, a row for its models, and a bar for the effort.
-The thumb of a row moves to the choice."""
+"""The model selector: one row of models with a thumb that moves, and a bar for the effort."""
 import math
 
 from PySide6.QtCore import QEasingCurve, QPointF, QRectF, Qt, QVariantAnimation, Signal
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
 
-from .models import EFFORTS, FIRST, MODELS, engine, last
+from .models import EFFORTS, MODELS
 from .style import CARD, ORANGE, SOFT, TEXT, animations_on, font, label
 
 
@@ -70,17 +69,10 @@ class Choice(QWidget):
         self.pick(self.index_at(event.position().x()))
 
 
-class Row(Choice):
-    def __init__(self, title, names, index, height=34, time=520):
-        super().__init__(title, names, index, height, time)
+class ModelRow(Choice):
+    def __init__(self, index):
+        super().__init__("Model", [name for name, _ in MODELS.values()], index, 34, 520)
         self.setFont(font(13))
-
-    def show_names(self, names, index):
-        """Other options, for example the models of the other engine."""
-        self.motion.stop()
-        self.names, self.index = names, index
-        self.setAccessibleName(f"{self.title}: {names[index]}")
-        self.set_place(float(index))
 
     def index_at(self, x):
         return int(x * len(self.names) / self.width())
@@ -159,19 +151,15 @@ class SelectorPanel(QWidget):
     def __init__(self, model, effort, width):
         super().__init__()
         self.setFixedWidth(width)
-        self.sides, self.levels = list(FIRST), list(EFFORTS)
-        self.engines = Row("Engine", self.sides, self.sides.index(engine(model)), 30, 320)
-        self.ids = self.ids_of(model)
-        self.models = Row("Model", self.names(), self.ids.index(model) if model in MODELS else 0)
+        self.ids, self.levels = list(MODELS), list(EFFORTS)
+        self.models = ModelRow(self.ids.index(model) if model in MODELS else 0)
         self.efforts = EffortBar(self.levels.index(effort))
         self.about = label("", 12, SOFT)
         self.level = label("", 13, TEXT)
-        self.engines.picked.connect(self.pick_engine)
         self.models.picked.connect(lambda i: self.picked.emit(self.ids[i], ""))
         self.efforts.picked.connect(lambda i: self.picked.emit("", self.levels[i]))
-        for row in (self.engines, self.models):
-            row.arrived.connect(
-                lambda: self.changed.emit(f"Now with {self.models.names[self.models.index]}"))
+        self.models.arrived.connect(
+            lambda: self.changed.emit(f"Now with {self.models.names[self.models.index]}"))
         for row in (self.models, self.efforts):
             row.motion.valueChanged.connect(self.write)
             row.arrived.connect(self.write)
@@ -186,24 +174,12 @@ class SelectorPanel(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 2, 18, 14)
         layout.setSpacing(0)
-        for item, space in ((self.engines, 8), (self.models, 8), (self.about, 16), (line, 6),
-                            (self.efforts, 5), (ends, 0)):
+        for item, space in ((self.models, 8), (self.about, 16), (line, 6), (self.efforts, 5),
+                            (ends, 0)):
             (layout.addLayout if isinstance(item, QHBoxLayout) else layout.addWidget)(item)
             layout.addSpacing(space)
         self.write()
         self.setFixedHeight(layout.sizeHint().height())
-
-    @staticmethod
-    def ids_of(model):
-        return [m for m in MODELS if engine(m) == engine(model)]
-
-    def names(self):
-        return [MODELS[m][0] for m in self.ids]
-
-    def pick_engine(self, index):
-        model = last(self.sides[index])
-        self.show_choice(model, self.levels[self.efforts.index])
-        self.picked.emit(model, "")
 
     def write(self, _=None):
         """Show the words of the option that is nearest to the thumb."""
@@ -211,11 +187,6 @@ class SelectorPanel(QWidget):
         self.level.setText(self.efforts.names[round(self.efforts.place)])
 
     def show_choice(self, model, effort):
-        if model in MODELS and model not in self.ids:
-            self.ids = self.ids_of(model)
-            self.models.show_names(self.names(), self.ids.index(model))
-            self.engines.move_to(self.sides.index(engine(model)))
-            self.write()
-        elif model in MODELS:
+        if model in MODELS:
             self.models.move_to(self.ids.index(model))
         self.efforts.move_to(self.levels.index(effort))

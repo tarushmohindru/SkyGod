@@ -18,7 +18,7 @@ LOG = """\
 @pytest.mark.parametrize("text", [
     "usage", "/usage", "Show me your usage", "How much usage do I have left?",
     "Claude, show my usage limits", "Can you show me your usage today?", "what are my limits",
-    "Show my Codex usage", "SkyGod, show my usage", "Hey Sky God, what is my usage?"])
+    "SkyGod, show my usage", "Hey Sky God, what is my usage?"])
 def test_questions_about_usage(text):
     assert is_question(text)
 
@@ -48,19 +48,6 @@ def test_no_plan_limits():
                    "session": {"total_cost_usd": 0.123}}, "", NOW)
     assert not key["limits"] and "$0.12" in as_text(key)
     assert "Try again" in as_text(summary(None, "", NOW))
-
-
-def test_plan_limits_of_codex():
-    soon = int((NOW + timedelta(minutes=130)).timestamp())
-    data = summary({"rateLimits": {}, "rateLimitsByLimitId": {
-        "codex": {"primary": {"usedPercent": 40, "windowDurationMins": 300, "resetsAt": soon},
-                  "secondary": {"usedPercent": 7, "windowDurationMins": 10080}},
-        "other": {"limitName": "Astra", "primary": {"usedPercent": 1, "windowDurationMins": 1440},
-                  "secondary": None}}}, "", NOW, "Codex")
-    assert data["title"] == "Codex usage"
-    assert data["limits"] == [("5-hour limit", 40, "resets in 2 h 10 min"), ("Weekly limit", 7, ""),
-                              ("24-hour limit, Astra", 1, "")]
-    assert "sign in with ChatGPT" in as_text(summary(None, "", NOW, "Codex"))
 
 
 def test_tasks_of_today():

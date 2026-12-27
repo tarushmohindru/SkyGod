@@ -1,4 +1,4 @@
-"""Runs the test set: real tasks, with the real model, on this computer.
+"""Runs the test set: real tasks, with the real Claude, on this computer.
 
 python -m trial                all the tasks
 python -m trial web zip        only the tasks whose type or name contains one of the words
@@ -211,9 +211,11 @@ async def do_task(run, args):
     app.log = listen
     session = asyncio.create_task(app.run())
     try:
-        await app.started.wait()
-        if not app.engines:
-            raise RuntimeError(f"{models.engine(args.model)} did not start")
+        while not (app.client and app.client._query):
+            if session.done():
+                session.result()
+                raise RuntimeError("Claude Code did not start")
+            await asyncio.sleep(0.05)
         await asyncio.sleep(0.5)
         text = run.task.text.replace("{folder}", str(run.folder)).replace("{site}", run.site.url)
         await app.command(text)
@@ -337,7 +339,7 @@ def main():
         return print(report())
     app_module.LOG_FILE = ROOT / "logs" / "trials.log"      # not mixed with your own tasks
     print(f"{len(tasks)} tasks with {models.name(args.model)}. Do not use the mouse or the keyboard. "
-          "A click or a key stops the test.\nClose private windows: the model sees the screen.")
+          "A click or a key stops the test.\nClose private windows: Claude sees the screen.")
     for left in range(5, 0, -1):
         print(f"Start in {left} s", end="\r", flush=True)
         time.sleep(1)

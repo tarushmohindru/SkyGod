@@ -1,4 +1,4 @@
-"""The bar at the top of the screen: type a task, see what the model does, stop it, approve it."""
+"""The bar at the top of the screen: type a task, see what Claude does, stop it, approve it."""
 import asyncio
 import math
 import os
@@ -25,7 +25,7 @@ WIDE, NARROW, HEIGHT = 400, 168, 40     # the capsule fits its text between thes
 FLASH = 0.9                              # seconds of light after a model change
 SHADOW = 22                             # free space around the capsule
 MESSAGE_COLOURS = {"info": SOFT, "done": "#e6e7eb", "stop": "#ffc4be", "ask": "#e6e7eb"}
-HINT = "Ask SkyGod"
+HINT = "Ask Claude"
 
 STYLE = f"""
 QLineEdit {{ background: transparent; border: none; padding: 0; color: {TEXT};
@@ -47,7 +47,7 @@ QToolTip {{ color: {TEXT}; background: {CARD}; border: 1px solid #34363c; paddin
 class RoundButton(QAbstractButton):
     """A round button with a drawn icon: mic, wave, send, stop, clear or close."""
 
-    LABELS = {"mic": "Talk", "wave": "Finish talking", "send": "Send", "stop": "Stop",
+    LABELS = {"mic": "Talk", "wave": "Finish talking", "send": "Send", "stop": "Stop Claude",
               "clear": "Clear the marks", "close": "Close the app"}
 
     def __init__(self, icon, clicked, size=28):
@@ -201,7 +201,7 @@ class Bar(QWidget):
 
         self.setFont(font(14))
         self.field = QLineEdit(font=font(14))
-        self.field.setAccessibleName("Task or correction")
+        self.field.setAccessibleName("Task or correction for Claude")
         self.field.returnPressed.connect(self.send)
         self.field.textChanged.connect(self.refresh)
         self.key = QLabel(type_key, objectName="key", font=font(11, QFont.Weight.Medium))
@@ -359,7 +359,7 @@ class Bar(QWidget):
         self.refresh()
 
     def set_usage(self, data):
-        self.open_extra(UsagePanel(data), data["title"])
+        self.open_extra(UsagePanel(data), "Usage")
 
     def set_selector(self, model, effort):
         panel = self.extra

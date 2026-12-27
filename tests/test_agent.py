@@ -92,54 +92,45 @@ def results(request):
             for b in m["content"] if b["type"] == "tool_result"]
 
 
-def drive(scenario, model):
-    """Start the app with this model, and do the scenario."""
-    async def main():
-        app = App(argparse.Namespace(
-            task=None, model=model, effort="low", talk_key="f9",
-            type_key="f8", whisper="", no_voice=True, quiet=True), Console())
-        app.takeover.start = lambda: None   # Linux cannot tell our input from the user's
-        done = asyncio.Event()
-
-        async def lines():
-            await app.started.wait()
-            await scenario(app)
-            done.set()
-
-        driver = asyncio.create_task(lines())
-        runner = asyncio.create_task(app.run())
-        await asyncio.wait_for(asyncio.wait(
-            {driver, runner}, return_when=asyncio.FIRST_COMPLETED), 40)
-        if driver.done():
-            driver.result()
-        runner.cancel()
-        await asyncio.gather(runner, return_exceptions=True)
-        assert done.is_set()
-
-    asyncio.run(main())
-
-
 @pytest.fixture
-def clean(monkeypatch, tmp_path):
-    """No sign-in, settings or log of this computer."""
+def run(monkeypatch, tmp_path):
     for name in list(os.environ):
-        if name.startswith(("CLAUDE", "ANTHROPIC", "OPENAI", "CODEX")):
+        if name.startswith(("CLAUDE", "ANTHROPIC")):
             monkeypatch.delenv(name)
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
-    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
     monkeypatch.setattr("skygod.app.LOG_FILE", tmp_path / "logs" / "runs.log")
     monkeypatch.setattr("skygod.models.FILE", tmp_path / "settings.json")
-
-
-@pytest.fixture
-def run(monkeypatch, clean):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
     monkeypatch.setenv("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
 
     def start(script, scenario):
         model = ScriptedModel(script)
         monkeypatch.setenv("ANTHROPIC_BASE_URL", model.url)
-        drive(scenario, "claude-opus-5-6")
+
+        async def main():
+            app = App(argparse.Namespace(
+                task=None, model="claude-opus-5-6", effort="low", talk_key="f9",
+                type_key="f8", whisper="", no_voice=True, quiet=True), Console())
+            app.takeover.start = lambda: None   # Linux cannot tell our input from the user's
+            done = asyncio.Event()
+
+            async def lines():
+                while app.client is None or not app.client._query:
+                    await asyncio.sleep(0.02)
+                await scenario(app)
+                done.set()
+
+            driver = asyncio.create_task(lines())
+            runner = asyncio.create_task(app.run())
+            await asyncio.wait_for(asyncio.wait(
+                {driver, runner}, return_when=asyncio.FIRST_COMPLETED), 40)
+            if driver.done():
+                driver.result()
+            runner.cancel()
+            await asyncio.gather(runner, return_exceptions=True)
+            assert done.is_set()
+
+        asyncio.run(main())
         return model
     return start
 

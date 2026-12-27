@@ -1,4 +1,4 @@
-"""SkyGod: Claude Code or Codex controls the desktop, by voice or by text."""
+"""SkyGod: Claude Code controls the desktop, by voice or by text."""
 import argparse
 import asyncio
 import threading
@@ -10,7 +10,7 @@ from .desktop import Desktop, windows
 
 
 def self_check(args):
-    """Test this computer without a model and without any mouse or keyboard action."""
+    """Test this computer without Claude and without any mouse or keyboard action."""
     desktop = Desktop(lambda question: False)
     for label, work in (("Screen capture", desktop.grab), ("Control list", desktop.elements),
                         ("Full look", desktop.look)):

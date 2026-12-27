@@ -461,21 +461,21 @@ class Desktop:
                 name = min(under, key=lambda e: (e[2][2] - e[2][0]) * (e[2][3] - e[2][1]))[1]
         # Long names are content, such as an email subject, and not a button label.
         if name and len(name) <= 40 and RISKY_NAME.search(name):
-            self._ask(f'SkyGod wants to click "{name}" in "{self.front_window()[0]}".')
+            self._ask(f'Claude wants to click "{name}" in "{self.front_window()[0]}".')
 
     def _guard_keys(self, names=(), text=""):
         title, process = self.front_window()
         # The app itself runs in a terminal, so Claude must be able to leave it without a box.
         leaves = "cmd" in names or list(names) == ["alt", "tab"]
         if process in SHELLS and process not in self.allowed_shells and not leaves:
-            self._ask(f'SkyGod wants to type in "{title}" ({process}). It can run commands there. '
+            self._ask(f'Claude wants to type in "{title}" ({process}). It can run commands there. '
                       "If you select Yes, this stays allowed for this app until you give a new task.")
             self.allowed_shells.add(process)
         if frozenset(names) in RISKY_KEYS:
-            self._ask(f"SkyGod wants to press {'+'.join(names)}.")
+            self._ask(f"Claude wants to press {'+'.join(names)}.")
         in_start = process in ("searchhost.exe", "startmenuexperiencehost.exe", "searchapp.exe")
         if text and (in_start or title == "Run") and SHELL_WORDS.search(text):
-            self._ask(f'SkyGod wants to type "{text[:200]}" in {title or "Start"}.')
+            self._ask(f'Claude wants to type "{text[:200]}" in {title or "Start"}.')
 
     # ---- hands ----
     def _move(self, x, y):
@@ -751,7 +751,7 @@ class Desktop:
         else:
             raise StepError(f'No window and no app has the name "{name}"')
         if SHELL_APPS.search(names[0]):
-            self._ask(f'SkyGod wants to open "{names[0]}". It can run commands there.')
+            self._ask(f'Claude wants to open "{names[0]}". It can run commands there.')
         before = {w[0] for w in windows.open_windows()}
         windows.start_app(apps[names[0]])
         end = time.monotonic() + 12

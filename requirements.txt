@@ -1,5 +1,4 @@
 claude-agent-sdk>=0.2.204
-openai-codex-cli-bin==0.180.0
 pynput>=1.8.2
 mss>=10.2
 pillow>=12

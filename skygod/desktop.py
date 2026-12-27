@@ -581,9 +581,15 @@ class Desktop:
         process = self.front_window()[1]
         if windows and len(text) > 4 and process in self.paste_in:
             try:
-                return self._paste(text)
-            except OSError as error:        # keep the user's clipboard, and type
+                saved = windows.clipboard()
+            except OSError as error:        # safe to fall back before we touch the clipboard
                 self.notes.append(f"no paste: {error}")
+            else:
+                try:
+                    return self._paste(text, saved)
+                except OSError as error:
+                    raise StepError(f"Clipboard error: {error}. Check the field and clipboard "
+                                    "before retrying. The text may already have been pasted.") from error
         for i, char in enumerate(text):
             if i % 20 == 0:                 # so that a stop acts at once
                 self.check()
@@ -595,12 +601,11 @@ class Desktop:
             self.paste_in.add(process)
         return problem
 
-    def _paste(self, text):
+    def _paste(self, text, saved):
         """Put the text in with Ctrl+V, and then give the user their clipboard back."""
-        saved = windows.clipboard()
         self.check()
-        windows.set_clipboard(windows.text_for_clipboard(text))
         try:
+            windows.set_clipboard(windows.text_for_clipboard(text))
             with self.keyboard.pressed(keyboard.Key.ctrl):
                 self.keyboard.tap("v")
             self.settle(first=0.15)         # the app reads the clipboard a moment later
@@ -757,7 +762,7 @@ class Desktop:
         end = time.monotonic() + 12
         while not (new := [w for w in windows.open_windows() if w[0] not in before]):
             if time.monotonic() > end:
-                return f'"{names[0]}" started, but it has no new window yet'
+                raise StepError(f'No new window appeared for "{names[0]}". Check the screen.')
             self._sleep(0.1)
         in_front = windows.show_window(new[0][0], "front")
         self.settle()
@@ -823,6 +828,7 @@ class Desktop:
         self.monitor = self.monitor or self._front_monitor()
         self.show_marks(self.monitor, [])   # the steps can move what the marks point to
         done, ok = [], True
+        opened = None
         self.approval_time, self.step_times = 0.0, []
         for number, step in enumerate(steps, 1):
             kind = step.get("do")
@@ -839,7 +845,18 @@ class Desktop:
                     after.get("name") or after.get("names"))
                 self.settle_limit = 0.2 if self.next_waits else 1.5
                 self.after_step = number > 1
+                if kind == "type" and opened and windows:
+                    title, process = self.front_window()
+                    document = title.lower().rpartition(" - ")[0]
+                    if (process in PASTE_APPS and opened.lower() not in document
+                            and (self.field_text() or "").strip()):
+                        raise StepError(f'"{title}" already contains text. Check the document '
+                                        "or create a new one before typing.")
                 result = handler(step)
+                if kind == "type" and result:
+                    raise StepError(result)
+                if kind != "wait":
+                    opened = step["name"] if kind == "app" and step.get("action", "open") == "open" else None
                 done.append(f"{number}. {kind}: done" + (f". {result}" if result else ""))
             except (StepError, KeyError, ValueError, TypeError, AttributeError) as error:
                 reason = f"missing field {error}" if isinstance(error, KeyError) else error
@@ -883,7 +900,7 @@ class Takeover:
 
     def _answering(self):
         # The user needs their mouse or keyboard to answer a question.
-        return self.desktop.asking or time.monotonic() - self.desktop.answered < 1
+        return self.desktop.asking
 
     def _take(self, why):
         if self.active and not self._answering():

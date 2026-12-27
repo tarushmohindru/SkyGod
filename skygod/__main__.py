@@ -1,6 +1,7 @@
 """SkyGod: Claude Code controls the desktop, by voice or by text."""
 import argparse
 import asyncio
+import sys
 import threading
 import time
 
@@ -56,11 +57,26 @@ def main():
     parser.add_argument("--no-voice", action="store_true", help="text input only")
     parser.add_argument("--quiet", action="store_true", help=argparse.SUPPRESS)  # has no effect
     parser.add_argument("--check", action="store_true", help="test this computer, then close")
+    if getattr(sys, "frozen", False):
+        parser.add_argument("--setup-claude", action="store_true",
+                            help="prepare Claude Code without starting a task")
     args = parser.parse_args()
     model, effort = models.load()
     args.model, args.effort = args.model or model, args.effort or effort
     if args.check:
         return self_check(args)
+
+    if getattr(sys, "frozen", False):
+        from .claude_setup import ensure_cli
+        try:
+            args.cli_path = str(ensure_cli())
+        except Exception as error:
+            parser.exit(1, f"Claude Code setup failed: {error}\n"
+                        "Check your connection and disk space, then restart SkyGod. "
+                        "You can also install Claude Code separately.\n")
+        if args.setup_claude:
+            print(f"Claude Code ready at {args.cli_path}")
+            return
 
     if not args.terminal:
         try:

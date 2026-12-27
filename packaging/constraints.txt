@@ -1,0 +1,14 @@
+claude-agent-sdk==0.2.204
+comtypes==1.5.1
+ctranslate2==4.9.4
+faster-whisper==1.2.1
+mss==10.2.0
+numpy==2.5.5
+pillow==13.0.0
+platformdirs==4.16.0
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib==2026.11
+pynput==1.8.2
+PySide6_Essentials==6.12.1
+pytest==9.2.0
+sounddevice==0.5.6

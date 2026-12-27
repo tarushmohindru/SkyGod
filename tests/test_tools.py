@@ -213,7 +213,7 @@ def test_typed_text_is_checked():
     assert ok and "CHECK" not in text and "".join(typed) == "Date: 5 January"
     desktop.field_text = lambda: "Date: 5"
     ok, text = act(desktop, do="type", text="Date: 5 January")     # an app that loses keys
-    assert ok and 'ends with "Date: 5"' in text
+    assert not ok and 'ends with "Date: 5"' in text
     desktop.field_text = lambda: None                               # an app without text
     ok, text = act(desktop, do="type", text="Date: 5 January")
     assert "CHECK" not in text
@@ -240,7 +240,7 @@ def test_notepad_gets_the_text_by_paste_and_the_clipboard_comes_back(system):
     system.found.insert(0, (8, "a.txt - Notepad", "notepad.exe", False, SCREEN))
     desktop, before = make(system), dict(system.board)
     keys = desktop.keyboard = Keys(system)
-    desktop.field_text = lambda: keys.field
+    desktop.field_text = lambda: keys.field + keys.typed
     ok, text = act(desktop, do="type", text="Date: 5 January 2027")
     assert ok and "CHECK" not in text and keys.field == "Date: 5 January 2027" and not keys.typed
     assert system.board == before and len(system.boards) == 2

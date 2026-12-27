@@ -1,0 +1,109 @@
+name: SkyGod builds
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            target: Windows-x64
+          - os: ubuntu-24.04
+            target: Linux-x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - name: Install Linux runtime and test libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth libportaudio2 libegl1 libgl1 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libxcb-xinerama0 libxcb-render-util0 libxcb-xkb1 libxtst6
+      - name: Install dependencies
+        run: |
+          python -m pip install -r requirements-dev.txt -c packaging/constraints.txt
+          python -m pip check
+      - name: Test without desktop input
+        shell: bash
+        run: |
+          run=()
+          if [[ "$RUNNER_OS" == Linux ]]; then run=(xvfb-run -a); fi
+          "${run[@]}" python -m pytest -q tests/test_models.py tests/test_usage.py tests/test_trial.py tests/test_release.py tests/test_claude_setup.py
+      - name: Build
+        run: python -m PyInstaller --noconfirm packaging/SkyGod.spec
+      - name: Include dependency notices
+        run: python packaging/notices.py
+      - name: Assemble and verify Windows ZIP
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Copy-Item README.md dist/SkyGod/
+          python -m zipfile -c SkyGod-Windows-x64.zip dist/SkyGod
+          python -m zipfile -e SkyGod-Windows-x64.zip verify
+          Set-Location verify/SkyGod
+          .\SkyGod.exe --help
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\SkyGod.exe --check-bundle
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\SkyGod.exe --setup-claude
+      - name: Assemble and verify Linux tarball
+        if: runner.os == 'Linux'
+        run: |
+          cp README.md dist/SkyGod/
+          tar -C dist -czf SkyGod-Linux-x64.tar.gz SkyGod
+          mkdir verify
+          tar -C verify -xzf SkyGod-Linux-x64.tar.gz
+          cd verify/SkyGod
+          xvfb-run -a ./SkyGod --help
+          xvfb-run -a ./SkyGod --check-bundle
+          xvfb-run -a ./SkyGod --setup-claude
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SkyGod-${{ matrix.target }}
+          path: SkyGod-${{ matrix.target }}.*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  release:
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: SkyGod-*
+          merge-multiple: true
+      - name: Publish both verified archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$ ]] || exit 1
+          flags=()
+          if [[ "$TAG" == *-* ]]; then flags+=(--prerelease); fi
+          files=(SkyGod-Windows-x64.zip SkyGod-Linux-x64.tar.gz)
+          sha256sum "${files[@]}" > SHA256SUMS.txt
+          gh release create "$TAG" "${files[@]}" SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --title "SkyGod $TAG" \
+            --generate-notes "${flags[@]}" \
+            --notes "Extract the entire archive. SkyGod reuses Claude Code or downloads it on first launch. Set ANTHROPIC_API_KEY before launching. Linux support is experimental and requires X11. Read README.md before use."

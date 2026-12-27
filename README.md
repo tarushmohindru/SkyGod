@@ -3,6 +3,48 @@
 Claude controls your Windows desktop by voice or text. Claude Code is the engine, through the
 [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview).
 
+## Install a release
+
+Download the archive for your system and extract the entire SkyGod directory. Keep
+`_internal` beside the executable. You do not need a separate Python installation.
+Set your own `ANTHROPIC_API_KEY` environment variable before starting SkyGod.
+On first launch, SkyGod looks for Claude Code 2.x or newer in `~/.local/bin` and
+on PATH. Windows requires a native `claude.exe`. If none is available, SkyGod
+downloads the matching Claude Agent SDK wheel from PyPI (about 170 MB on Windows),
+verifies the download, and installs just its Claude Code executable for this user.
+The app checks the executable against the SHA-256 recorded at build time.
+The temporary download is removed after installation. Allow about 500 MB of free
+space during setup. SkyGod keeps its copy under `%LOCALAPPDATA%\SkyGod\claude`
+or `~/.local/share/SkyGod/claude` and reuses it across builds with the same CLI.
+It leaves your PATH and other Claude installations unchanged.
+
+Run the executable with `--setup-claude` to install or locate Claude Code ahead of
+time without creating a session. If the connection fails, restart to retry.
+`--help`, `--check` and `--check-bundle` do not download Claude Code.
+
+The first voice session downloads a Whisper model. Use `--no-voice` to skip it.
+
+| Platform | Archive | Start from the extracted folder |
+|---|---|---|
+| Windows x64 | `SkyGod-Windows-x64.zip` | `.\SkyGod.exe` |
+| Linux x64, experimental | `SkyGod-Linux-x64.tar.gz` | `./SkyGod` |
+
+Use `--check-bundle` to check the extracted dependencies without sending a task.
+Compare the archive hash against `SHA256SUMS.txt` using `Get-FileHash` on Windows
+or `sha256sum` on Linux. The builds are unsigned.
+
+**Linux preview.** Built on Ubuntu 24.04 for an X11 desktop. Wayland is unsupported.
+Install the Qt XCB runtime libraries and PortAudio if missing. Click the bar to type.
+The Windows-specific F8 shortcut, window management, UI Automation, text reading,
+capture exclusion and glass effect are unavailable. Input detection can mistake
+automated events for user takeover. Terminal approvals are denied on Linux.
+Use a disposable desktop for testing. The instructions below describe Windows.
+
+**Privacy.** Close private windows before giving a task. SkyGod sends screen data
+to Claude and saves task text and replies locally. Packaged builds store settings and
+logs under `%LOCALAPPDATA%\SkyGod` on Windows and the user's XDG configuration and
+state directories on Linux. Source checkouts keep the files in the project directory.
+
 ## Set up (Windows, Python 3.10 or later)
 
 ```powershell
@@ -137,3 +179,26 @@ that has tkinter. `tests/test_agent.py` runs the real Claude Code engine with a 
 
 The font in the bar is Geist, by Vercel. Its license (SIL Open Font License 1.1) is in
 `skygod/fonts/Geist-LICENSE.txt`.
+
+## Build and publish
+
+Use Python 3.14 in a fresh virtual environment on the target operating system.
+
+```sh
+python -m pip install -r requirements-dev.txt -c packaging/constraints.txt
+python -m PyInstaller packaging/SkyGod.spec
+```
+
+The executable and runtime files go in `dist/SkyGod`. The constraints pin the main
+dependencies and build tools. Transitive dependencies can still change.
+
+The **SkyGod builds** workflow runs on pull requests, pushes to main, manual runs
+and version tags. It tests both platforms and checks each extracted archive.
+Download the workflow artifacts to test on clean systems before tagging.
+Test a real task, voice input, interruption and approvals under supervision.
+Review redistribution terms and third-party notices before public distribution.
+
+Only a pushed version tag publishes a GitHub Release. For example, push
+`v0.1.0-beta.1` for a prerelease or `v0.1.0` for a stable release.
+Both builds must pass. The release job uses GitHub's built-in token and attaches
+both archives and SHA-256 checksums. Do not add your Claude key to CI.

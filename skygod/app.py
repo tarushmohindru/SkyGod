@@ -6,7 +6,6 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
-from .paths import LOG_FILE
 from urllib.parse import urlsplit
 
 from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions, ClaudeSDKClient,
@@ -14,6 +13,7 @@ from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions, ClaudeSDKCli
 
 from . import models, usage
 from .desktop import MAX_WAIT, Desktop, StepError, Stopped, Takeover, windows
+from .paths import LOG_FILE
 
 STOP_WORDS = re.compile(r"^\W*(stop|cancel|halt|wait|never mind|stop it|stop now)\W*$", re.I)
 
@@ -428,6 +428,7 @@ class App:
                 print("\n  Listening...")
                 self.ui.state("listen", "Listening")
             except Exception as error:
+                self.desktop.release("talk")
                 print(f"\n  The microphone did not start: {error}")
                 self.ui.message(f"The microphone did not start: {error}", "stop", 8)
         else:
@@ -446,9 +447,11 @@ class App:
             self.ui.state("idle")
         else:
             self.ui.state("work", self.doing)
-        if text:
-            asyncio.run_coroutine_threadsafe(self.command(text), self.loop).result()
-        self.desktop.release("talk")
+        try:
+            if text:
+                asyncio.run_coroutine_threadsafe(self.command(text), self.loop).result()
+        finally:
+            self.desktop.release("talk")
 
     async def halt(self):
         self.desktop.stop.set()
@@ -541,6 +544,7 @@ class App:
     async def run(self):
         names = ["look", "act", "read", "zoom", "annotate", "show_usage", "change_model"]
         options = ClaudeAgentOptions(
+            cli_path=getattr(self.args, "cli_path", None),
             model=self.args.model,
             effort=self.args.effort,
             system_prompt=SYSTEM_PROMPT,

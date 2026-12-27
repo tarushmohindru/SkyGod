@@ -8,9 +8,12 @@ from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 from ctypes import wintypes
 
+from PIL import Image
+
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
 
 # Without declared types, 64-bit window handles can be cut to 32 bits.
 user32.GetForegroundWindow.restype = wintypes.HWND
@@ -75,6 +78,22 @@ kernel32.GlobalSize.argtypes = [wintypes.HANDLE]
 kernel32.GlobalSize.restype = ctypes.c_size_t
 kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
 kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+user32.GetDC.argtypes = [wintypes.HWND]
+user32.GetDC.restype = wintypes.HDC
+user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+gdi32.CreateCompatibleDC.argtypes = [wintypes.HDC]
+gdi32.CreateCompatibleDC.restype = wintypes.HDC
+gdi32.CreateDIBSection.argtypes = [
+    wintypes.HDC, ctypes.c_void_p, wintypes.UINT, ctypes.POINTER(ctypes.c_void_p),
+    wintypes.HANDLE, wintypes.DWORD]
+gdi32.CreateDIBSection.restype = wintypes.HBITMAP
+gdi32.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
+gdi32.SelectObject.restype = wintypes.HGDIOBJ
+gdi32.SetStretchBltMode.argtypes = [wintypes.HDC, ctypes.c_int]
+gdi32.StretchBlt.argtypes = [wintypes.HDC, *[ctypes.c_int] * 4, wintypes.HDC,
+                             *[ctypes.c_int] * 4, wintypes.DWORD]
+gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
+gdi32.DeleteDC.argtypes = [wintypes.HDC]
 
 
 def start_com():
@@ -136,7 +155,48 @@ def focus(hwnd):
 
 
 def hide_from_capture(hwnd):
-    user32.SetWindowDisplayAffinity(hwnd, 0x11)
+    """Return False when this version of Windows cannot do it."""
+    return bool(user32.SetWindowDisplayAffinity(hwnd, 0x11))
+
+
+def copy_behind(hwnd, scale):
+    """A small picture of the screen at the place of our window, which must be hidden from
+    captures. Not with mss: it asks for a type of copy that can make the pointer flicker."""
+    left, top, right, bottom = _rect(hwnd)
+    width, height = max(1, round((right - left) * scale)), max(1, round((bottom - top) * scale))
+    header = (ctypes.c_uint32 * 10)(    # 32-bit pixels, the top line first
+        40, width, ctypes.c_uint32(-height).value, 1 | 32 << 16)
+    pixels, screen = ctypes.c_void_p(), user32.GetDC(None)
+    memory = gdi32.CreateCompatibleDC(screen)
+    bitmap = gdi32.CreateDIBSection(screen, header, 0, ctypes.byref(pixels), None, 0)
+    try:
+        if not bitmap:
+            raise OSError("Windows gave no memory for the picture")
+        old = gdi32.SelectObject(memory, bitmap)
+        gdi32.SetStretchBltMode(memory, 4)          # use the average of the pixels
+        done = gdi32.StretchBlt(memory, 0, 0, width, height, screen, left, top,
+                                right - left, bottom - top, 0xCC0020)
+        gdi32.GdiFlush()
+        data = ctypes.string_at(pixels, width * height * 4) if done else None
+        gdi32.SelectObject(memory, old)
+    finally:
+        gdi32.DeleteObject(bitmap)
+        gdi32.DeleteDC(memory)
+        user32.ReleaseDC(None, screen)
+    if data is None:
+        raise OSError("Windows did not copy the screen")
+    return Image.frombytes("RGB", (width, height), data, "raw", "BGRX")
+
+
+def transparency_on():
+    """False when the user turned off transparency effects in the Windows settings."""
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows"
+                            r"\CurrentVersion\Themes\Personalize") as key:
+            return bool(winreg.QueryValueEx(key, "EnableTransparency")[0])
+    except OSError:
+        return True
 
 
 def animations_on():

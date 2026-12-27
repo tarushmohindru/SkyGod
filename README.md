@@ -50,6 +50,10 @@ click.
 The bar is small when it waits, and it grows for text, replies and questions. An orange light on its edge
 shows that Claude works. A yellow edge shows that Claude waits for you.
 
+The bar and its panels are dark glass: they show a blurred copy of the screen behind them. The bar is
+one dark colour when you turn off **Transparency effects** in the Windows settings (Personalization >
+Colors), or when Windows is older than Windows 10 version 2004.
+
 Claude does not see the bar, and its clicks go through the bar. For the same reason, the bar does
 not show in your own screenshots.
 

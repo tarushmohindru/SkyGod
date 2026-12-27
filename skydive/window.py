@@ -9,13 +9,14 @@ from contextlib import contextmanager
 
 from PySide6.QtCore import (QEasingCurve, QObject, QPointF, QRectF, QSizeF, Qt, QTimer,
                             QVariantAnimation, Signal)
-from PySide6.QtGui import (QColor, QFont, QFontMetrics, QLinearGradient, QPainter,
-                           QPainterPath, QPen, QRadialGradient)
+from PySide6.QtGui import (QBrush, QColor, QFont, QFontMetrics, QLinearGradient, QPainter,
+                           QPainterPath, QPen, QRadialGradient, QTransform)
 from PySide6.QtWidgets import (QAbstractButton, QApplication, QHBoxLayout, QLabel, QLineEdit,
                                QPushButton, QVBoxLayout, QWidget)
 
 from .app import App
 from .desktop import windows
+from .glass import GROW, SHRINK, Glass
 from .marks import Marks
 from .selector import SelectorPanel
 from .style import CARD, ORANGE, SOFT, TEXT, YELLOW, animations_on, font, label
@@ -23,7 +24,7 @@ from .style import CARD, ORANGE, SOFT, TEXT, YELLOW, animations_on, font, label
 WIDE, NARROW, HEIGHT = 400, 168, 40     # the capsule fits its text between these widths
 FLASH = 0.9                              # seconds of light after a model change
 SHADOW = 22                             # free space around the capsule
-MESSAGE_COLOURS = {"info": SOFT, "done": "#d9dbe0", "stop": "#ff9f96", "ask": "#d9dbe0"}
+MESSAGE_COLOURS = {"info": SOFT, "done": "#e6e7eb", "stop": "#ffc4be", "ask": "#e6e7eb"}
 HINT = "Ask Claude"
 
 STYLE = f"""
@@ -196,6 +197,7 @@ class Bar(QWidget):
         self.previous = None                # the window that had the focus before ours
         self.answer, self.answer_ready = False, threading.Event()
         self.handle = None
+        self.glass = self.backdrop = None   # copies the screen behind the bar; its last picture
 
         self.setFont(font(14))
         self.field = QLineEdit(font=font(14))
@@ -548,11 +550,30 @@ class Bar(QWidget):
         self.refresh()
         if windows and self.handle is None:
             self.handle = int(self.winId())
-            windows.hide_from_capture(self.handle)
+            if windows.hide_from_capture(self.handle) and windows.transparency_on():
+                self.glass = Glass(self.handle, self.devicePixelRatioF(), self.set_backdrop)
+
+    def set_backdrop(self, picture):
+        self.backdrop = picture
+        self.update()
+
+    def moveEvent(self, event):
+        super().moveEvent(event)
+        self.renew_glass()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.renew_glass()
+
+    def renew_glass(self):
+        if self.glass:
+            self.glass.scale = self.devicePixelRatioF()
+            self.glass.moved.set()
 
     def paintEvent(self, _):
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setRenderHints(QPainter.RenderHint.Antialiasing
+                               | QPainter.RenderHint.SmoothPixmapTransform)
         card, radius = QRectF(self.card.geometry()), HEIGHT / 2
         painter.setPen(Qt.PenStyle.NoPen)
         for i in range(SHADOW - 4):         # many faint layers make a soft shadow
@@ -560,16 +581,25 @@ class Bar(QWidget):
             grow = SHADOW - 6 - i
             painter.drawRoundedRect(card.adjusted(-grow, 4 - grow, grow, 4 + grow),
                                     radius + grow, radius + grow)
-        painter.setBrush(QColor(CARD))
+        painter.setBrush(self.glass_brush())
         painter.drawRoundedRect(card, radius, radius)
-        edge = QPainterPath()
-        edge.addRoundedRect(card.adjusted(0.5, 0.5, -0.5, -0.5), radius - 0.5, radius - 0.5)
+        shine = QLinearGradient(card.topLeft(), card.topLeft() + QPointF(0, HEIGHT / 2))
+        shine.setColorAt(0, QColor(255, 255, 255, 36))
+        shine.setColorAt(1, QColor(255, 255, 255, 0))
+        painter.setBrush(shine)
+        painter.drawRoundedRect(card, radius, radius)
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        shine = QLinearGradient(card.topLeft(), card.bottomLeft())
-        shine.setColorAt(0, QColor(255, 255, 255, 58))
-        shine.setColorAt(1, QColor(255, 255, 255, 20))
-        painter.setPen(QPen(shine, 1))
-        painter.drawPath(edge)
+        # Light on two opposite corners, as on the edge of real glass.
+        for size, part in ((6, 0.12), (3, 0.12), (1, 1)):
+            rim = QLinearGradient(card.topLeft(), card.bottomRight())
+            for place, strength in ((0, 170), (0.35, 60), (0.65, 45), (1, 130)):
+                rim.setColorAt(place, QColor(255, 255, 255, int(strength * part)))
+            edge = QPainterPath()
+            half = size / 2
+            edge.addRoundedRect(card.adjusted(half, half, -half, -half), radius - half,
+                                radius - half)
+            painter.setPen(QPen(rim, size))
+            painter.drawPath(edge)
         if self.flash:
             left = max(0.0, 1 - (time.monotonic() - self.flash) / FLASH)
             for size, strength in ((9, 40), (5, 70), (1.8, 255)):
@@ -585,6 +615,14 @@ class Bar(QWidget):
                 colour.setAlpha(int(150 + 80 * math.sin(time.monotonic() * 4)))
             painter.setPen(QPen(colour, 1.3))
             painter.drawPath(edge)
+
+    def glass_brush(self):
+        if self.backdrop is None:
+            return QColor(CARD)
+        brush = QBrush(self.backdrop)
+        size = SHRINK / GROW                 # one pixel of the glass, in pixels of the window
+        brush.setTransform(QTransform.fromScale(size, size))
+        return brush
 
     @staticmethod
     def paint_light(painter, edge):

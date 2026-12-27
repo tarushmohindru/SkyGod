@@ -8,7 +8,7 @@ from PySide6.QtWidgets import QApplication, QLabel
 
 from .desktop import windows
 
-CARD, TEXT, SOFT = "#17181b", "#f3f4f6", "#9b9ea8"
+CARD, TEXT, SOFT = "#17181b", "#f3f4f6", "#d3d5dc"    # SOFT is clear on glass too
 ORANGE, YELLOW = "#d97757", "#ffd75e"    # Claude works; Claude waits for the user
 
 

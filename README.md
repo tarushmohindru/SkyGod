@@ -1,204 +1,247 @@
 # SkyGod
 
-Claude controls your Windows desktop by voice or text. Claude Code is the engine, through the
-[Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview).
+Control your desktop with voice or text. SkyGod uses Claude Code through the
+[Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview) to read what's on screen,
+click controls, type, or draw arrows and labels to show you where to go.
 
-## Install a release
+[Download a release](https://github.com/tarushmohindru/SkyGod/releases) &middot;
+[Build status](https://github.com/tarushmohindru/SkyGod/actions/workflows/release.yml) &middot;
+[Run from source](#run-from-source) &middot; [Publish a release](#publish-a-release)
 
-Download the archive for your system and extract the entire SkyGod directory. Keep
-`_internal` beside the executable. You do not need a separate Python installation.
-Set your own `ANTHROPIC_API_KEY` environment variable before starting SkyGod.
-On first launch, SkyGod looks for Claude Code 2.x or newer in `~/.local/bin` and
-on PATH. Windows requires a native `claude.exe`. If none is available, SkyGod
-downloads the matching Claude Agent SDK wheel from PyPI (about 170 MB on Windows),
-verifies the download, and installs just its Claude Code executable for this user.
-The app checks the executable against the SHA-256 recorded at build time.
-The temporary download is removed after installation. Allow about 500 MB of free
-space during setup. SkyGod keeps its copy under `%LOCALAPPDATA%\SkyGod\claude`
-or `~/.local/share/SkyGod/claude` and reuses it across builds with the same CLI.
-It leaves your PATH and other Claude installations unchanged.
+> **Before you start**
+>
+> SkyGod controls your real mouse and keyboard. Close private windows and watch it work.
+> A task can send a screenshot, window titles, and control names to Claude. Approval prompts
+> catch some sensitive actions, but pressing Enter can send a message without a prompt.
 
-Run the executable with `--setup-claude` to install or locate Claude Code ahead of
-time without creating a session. If the connection fails, restart to retry.
-`--help`, `--check` and `--check-bundle` do not download Claude Code.
+## Quick start
 
-The first voice session downloads a Whisper model. Use `--no-voice` to skip it.
+Download the archive for your platform from **Releases**. If no release is available yet,
+use the [source instructions](#run-from-source). The packages include Python.
+Extract the entire `SkyGod` folder and keep `_internal` beside the executable.
 
-| Platform | Archive | Start from the extracted folder |
+| Platform | Release asset | Support |
 |---|---|---|
-| Windows x64 | `SkyGod-Windows-x64.zip` | `.\SkyGod.exe` |
-| Linux x64, experimental | `SkyGod-Linux-x64.tar.gz` | `./SkyGod` |
+| Windows x64 | `SkyGod-Windows-x64.zip` | Primary platform |
+| Linux x64 | `SkyGod-Linux-x64.tar.gz` | [Experimental, X11 only](#linux-preview) |
 
-Use `--check-bundle` to check the extracted dependencies without sending a task.
-Compare the archive hash against `SHA256SUMS.txt` using `Get-FileHash` on Windows
-or `sha256sum` on Linux. The builds are unsigned.
+The builds are unsigned. To verify a download, compare its hash with the entry in
+`SHA256SUMS.txt` on the same release. Run `Get-FileHash .\SkyGod-Windows-x64.zip` in
+PowerShell or `sha256sum SkyGod-Linux-x64.tar.gz` on Linux.
 
-**Linux preview.** Built on Ubuntu 24.04 for an X11 desktop. Wayland is unsupported.
-Install the Qt XCB runtime libraries and PortAudio if missing. Click the bar to type.
-The Windows-specific F8 shortcut, window management, UI Automation, text reading,
-capture exclusion and glass effect are unavailable. Input detection can mistake
-automated events for user takeover. Terminal approvals are denied on Linux.
-Use a disposable desktop for testing. The instructions below describe Windows.
+### Windows
 
-**Privacy.** Close private windows before giving a task. SkyGod sends screen data
-to Claude and saves task text and replies locally. Packaged builds store settings and
-logs under `%LOCALAPPDATA%\SkyGod` on Windows and the user's XDG configuration and
-state directories on Linux. Source checkouts keep the files in the project directory.
-
-## Set up (Windows, Python 3.10 or later)
+Open PowerShell **inside the extracted folder**. If `ANTHROPIC_API_KEY` is already set,
+skip the first line. Otherwise, enter your own [Anthropic API key](https://platform.claude.com/settings/keys)
+at the masked prompt. The key is set for this shell session.
 
 ```powershell
-cd <the folder of this app>
-py -m venv .venv
-.venv\Scripts\python -m pip install -r requirements.txt
-.venv\Scripts\python -m skygod --check
+$env:ANTHROPIC_API_KEY = [System.Net.NetworkCredential]::new("", (Read-Host "Anthropic API key" -AsSecureString)).Password
+.\SkyGod.exe --no-voice
 ```
 
-`--check` captures the screen, lists the windows and the controls, and measures the length of the text
-in the front window. It does not click or type, and it does not use Claude.
+Try a first task in a blank Notepad window. Press **F8**, type **Show me where to change
+the font without clicking anything**, and press **Enter**. Clear the marks with **F8**, then
+**Esc**. To enable voice, close SkyGod and run `.\SkyGod.exe` without `--no-voice`.
 
-**Sign in.** Set `ANTHROPIC_API_KEY`. For your own use on your own computer, the engine can also
-use the sign-in that Claude Code already has (`claude`, then `/login`), and that use counts
-against your plan limits. If you give this app to other people, they must use API keys.
+### Linux preview
 
-## Use
+The Linux package is built on Ubuntu 24.04. Use an X11 desktop session. The launcher
+rejects Wayland and headless sessions. From the download directory, run these commands
+in Bash. Skip the two key setup lines if your API key is already set.
 
-Double-click `start.cmd`, or run:
-
-```powershell
-.venv\Scripts\python -m skygod
+```bash
+tar -xzf SkyGod-Linux-x64.tar.gz
+cd SkyGod
+read -rsp "Anthropic API key: " ANTHROPIC_API_KEY && echo
+export ANTHROPIC_API_KEY
+./SkyGod --no-voice
 ```
 
-A bar opens at the top of the screen.
+Click the bar to type. Linux lacks the Windows global F8 shortcut, window management,
+UI Automation, direct document reading, capture exclusion, and glass effect.
+Automated input can trigger takeover detection. Terminal mode denies approval requests.
+Test on a disposable desktop and install the Qt XCB runtime libraries and PortAudio if missing.
+The [build workflow](https://github.com/tarushmohindru/SkyGod/blob/main/.github/workflows/release.yml)
+lists the Ubuntu packages used in CI.
 
-| To do this | Do this |
+## What happens on first launch
+
+The Windows ZIP is about **160 MB**. Claude Code and Whisper model weights are separate
+from the archive. Download sizes vary by version.
+
+1. SkyGod looks for Claude Code 2.x or newer in `~/.local/bin` and on `PATH`.
+   Windows requires a native `claude.exe`. SkyGod also checks its own cached copy.
+2. If needed, SkyGod downloads the matching Claude Agent SDK package from PyPI
+   (about 170 MB on Windows). It verifies the package and checks the executable against
+   the SHA-256 recorded at build time. It installs only the executable for the current
+   user and removes the temporary download. Allow about 500 MB of **additional** free
+   space during setup. Your `PATH` and existing installations stay unchanged.
+3. With voice enabled, SkyGod loads Whisper in the background and downloads the selected
+   model if needed. Speech is transcribed locally. Claude receives the transcript.
+
+To update SkyGod, extract the new release into a fresh folder. Settings and logs live
+outside the app directory. Releases that use the same Claude Code executable reuse the cache.
+
+### Check an installation
+
+Run these commands from the extracted folder. On Linux, replace `.\SkyGod.exe` with `./SkyGod`.
+
+| Command | What it checks |
 |---|---|
-| Type a task | Press F8 in any app, type, press Enter |
-| Talk | Hold F9 while you speak, or select the microphone and select it again when you finish |
-| Correct Claude during a task | Type or say the correction. Claude waits while you do this |
-| Stop | Select the stop button, say "stop", or click or press a key in another app |
-| Let Claude show you something | Ask, for example "show me where I change the font" or "circle the total". Claude draws on the screen |
-| Clear the marks | Select the eraser in the bar, press F8 and then Esc, or scroll |
-| Allow or refuse a step | Select a button below the question |
-| Change the model or the effort | Type or say "change the model", and select one. Or name it: "change the model to Opus with high effort" |
-| See your usage | Type or say "show my usage". The panel shows the limits of your Claude plan and today's tasks |
-| Close a reply or the usage panel | Press F8 and then Esc, or wait 20 seconds |
-| Move the bar | Drag it |
-| Close the app | Put the mouse on the bar and select the cross |
+| `.\SkyGod.exe --check-bundle` | Loads packaged dependencies and fonts without installing Claude Code. |
+| `.\SkyGod.exe --setup-claude` | Finds or installs Claude Code and prints its path without starting a Claude session. |
+| `.\SkyGod.exe --check --no-voice` | Captures the screen locally and checks desktop access without clicking, typing, or using Claude. Omit `--no-voice` to check the microphone too. |
+| `.\SkyGod.exe --help` | Lists startup options without downloading Claude Code. |
 
-You can move the mouse while Claude works. Claude continues, and it puts the pointer back for each
-click.
+If setup fails, check free disk space and access to `pypi.org` and `files.pythonhosted.org`,
+then rerun `--setup-claude`. You can also install Claude Code separately.
+Avoid sharing raw `--check` output if it contains private window titles or text.
 
-The bar is small when it waits, and it grows for text, replies and questions. An orange light on its edge
-shows that Claude works. A yellow edge shows that Claude waits for you.
+## Using the Windows bar
 
-The bar and its panels are dark glass: they show a blurred copy of the screen behind them. The bar is
-one dark colour when you turn off **Transparency effects** in the Windows settings (Personalization >
-Colors), or when Windows is older than Windows 10 version 2004.
+| Action | Control |
+|---|---|
+| Give a task or correction | Press **F8**, type, and press **Enter**. SkyGod pauses while you type. |
+| Speak | Hold **F9**, or click the microphone to start and again to finish. |
+| Stop a task | Click **Stop**, say "stop" using voice input, or click or press a key in another app. Moving the mouse alone lets the task continue. |
+| Approve or deny a step | Use the buttons below the question. |
+| Ask for a visual guide | Try "Circle the total" or "Point to the export button." |
+| Clear marks | Click the eraser, scroll, or press **F8** then **Esc**. |
+| Change model or effort | Say or type "Change the model" or "Switch to Opus with high effort." |
+| Check usage | Ask "Show my usage" to see today's tasks and available plan limits. |
+| Dismiss a reply or usage panel | Press **F8** then **Esc**, or wait 20 seconds. |
+| Move or close the bar | Drag the bar to move it. Hover over it to reveal the close button. |
 
-Claude does not see the bar, and its clicks go through the bar. For the same reason, the bar does
-not show in your own screenshots.
+An orange edge means Claude is working. Yellow means it needs your input.
+The bar uses a blurred background when Windows supports it and transparency is enabled.
+On supported Windows systems the bar is excluded from screen capture. **Annotations appear
+in screenshots and screen shares.** You can click through them. They hide when another
+window comes to the front and clear when Claude acts again.
 
-**Marks.** Claude can draw boxes, circles, highlights, arrows, lines and labels on top of your apps.
-You can click through them. They stay until you clear them or scroll, until Claude draws again, or until
-Claude clicks or types. They hide while a different window is in front. Your screenshots and a shared
-screen show the marks.
+### Launch options
 
-Options:
+```powershell
+.\SkyGod.exe "Open Notepad and write a haiku"
+.\SkyGod.exe --model claude-opus-5-6 --effort low
+.\SkyGod.exe --whisper small
+.\SkyGod.exe --type-key f7 --talk-key f10
+.\SkyGod.exe --terminal --no-voice
+```
 
-- `"Open Notepad and write a haiku"` after `skygod` does one task and then closes.
-- `--model claude-opus-5-6 --effort low` sets the model or the effort for this start. Without them, the
-  app uses your last choice in the selector, which it keeps in `settings.json`. The first time, it is
-  Sonnet 5.6 with low effort.
-- `--whisper small` understands languages other than English.
-- `--type-key f7` and `--talk-key f10` change the keys. `--no-voice` turns off speech input.
-  The app never speaks.
-- `--terminal` shows no window and reads tasks from the terminal.
-
-The app keeps the tasks, steps, times and replies in `logs\runs.log`, on this computer only. It does
-not keep pictures there. Typed text is cut to 40 characters.
+A quoted task runs once and closes the app. The model selector saves your choice in
+`settings.json`. The initial default is Sonnet 5.6 with low effort. Command-line overrides
+apply to that launch. The default Whisper model is `base.en`. Use `small` for multilingual
+input. Terminal mode has no floating bar or annotations.
 
 ## How it works
 
-1. **Look.** Each task starts with one picture, the open windows, and a list of controls with names
-   and positions from Windows UI Automation. Thus Claude does not guess where a button is.
-2. **Act in groups.** One reply can hold many steps: open or close an app, open a page, click, type,
-   press a key, scroll, wait. A step can name a control that is not open yet.
-3. **Read.** Claude gets the text of a page or a document directly, also the part that is not on the
-   screen, when the app gives its text.
-4. **Watch.** After each step, the app watches the screen many times each second and continues as
-   soon as the screen is still. A wait can end when one of many names appears, or when a text such as
-   "Loading" goes away. If nothing changed, the app sends no new picture.
-5. **Check the text.** After it types, the app reads the field again when the app permits it. If letters are
-   missing, it tells Claude. In Notepad, which loses letters of fast typing, the app pastes the text and
-   then puts your clipboard back.
-6. **Draw.** To mark a control, Claude gives its name, and the app finds the exact position. For other
-   things, Claude gives points in the picture. The app puts each label where it covers the least. Claude
-   then gets a picture with the marks, so that it can correct them.
+- **Look and read.** On Windows, SkyGod combines a screenshot of the active monitor with
+  window titles and named controls from UI Automation. Claude can request another monitor,
+  zoom in, or read off-screen document text when an app exposes it.
+- **Act and verify.** Claude can group up to 25 steps. SkyGod resolves controls as each step
+  runs and watches for changes. When a field exposes its contents, a detected typing mismatch
+  stops the batch. For longer Notepad entries, SkyGod tries to paste and restore the clipboard.
+- **Draw.** Claude can mark named controls or screen coordinates with boxes, circles,
+  highlights, arrows, lines, and labels. It receives a screenshot of the result to check placement.
 
-## Safety
+## Safety and local data
 
-- Claude has no shell or file tools here. It has only the screen, the mouse and the keyboard.
-- The bar asks you before a click on a button such as Send, Buy, Delete or Install, before Claude
-  opens a terminal or types in it, and before Win+R.
-- Claude cannot close the window in which this app runs. When Claude closes a different window, that
-  app can still ask you to save.
-- **These checks are not complete.** For example, Enter can send a chat message without a question, and
-  a button with an unusual name is not found. Text on a page can also try to mislead Claude. Watch
-  the screen, and close private windows. Each task sends a picture of the monitor with the front window,
-  the titles of the open windows, and the controls, also when the task does not need them.
+SkyGod gives Claude desktop tools without direct shell or file tools. On Windows, it asks
+for approval for recognized sensitive buttons, certain terminal actions, and shortcuts
+such as **Win+R**. These checks depend on the application and its labels. A page or document
+can contain misleading instructions. Review the target window before approving a step.
+Windows can block input to apps running as administrator.
 
-## Limits
+`runs.log` contains tasks, voice transcripts, step descriptions, timings, and replies in
+plain text. The log omits screenshots. Typed action previews are limited to 40 characters,
+but full tasks and replies can still contain sensitive information.
 
-- Claude gets separate pictures, not live video, and text, not your voice.
-- A picture shows one monitor: the one with the front window. Claude can also ask for a different one.
-- Some apps give no control list or no text. Claude then uses only the picture, which is slower.
-- Windows does not let a normal app control windows that run as administrator. Claude gets a message
-  when such a window is in front.
+| Data | Windows package | Linux package (default XDG paths) |
+|---|---|---|
+| Settings | `%LOCALAPPDATA%\SkyGod\settings.json` | `~/.config/SkyGod/settings.json` |
+| Activity log | `%LOCALAPPDATA%\SkyGod\Logs\runs.log` | `~/.local/state/SkyGod/log/runs.log` |
+| Managed Claude Code | `%LOCALAPPDATA%\SkyGod\claude\` | `~/.local/share/SkyGod/claude/` |
 
-## Measure it with real tasks
+## Run from source
 
-`trial` is a fixed set of 24 tasks in six types: office, web, Windows system, coding, media and
-utilities. The set uses its own files (in `logs\trial`) and its own web pages on this computer, and it
-checks the real result of each task. Run it before and after a change.
+Use Python 3.14 to match the release builds. From the repository root on Windows, run the following commands.
 
 ```powershell
-.venv\Scripts\python -m trial              # all the tasks, about 10 to 15 minutes
-.venv\Scripts\python -m trial web zip      # only these types or tasks
-.venv\Scripts\python -m trial --list       # the tasks and the last results
+py -3.14 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements-dev.txt -c packaging/constraints.txt
+python -m pip check
+python -m skygod --check --no-voice
+python -m skygod
 ```
 
-Claude uses the mouse and the keyboard during the test, and the test uses your plan limits. Close
-private windows first. A click or a key stops the test. Nobody answers questions during the test,
-so each question gets the answer no. The results are in `logs\trials.csv`. Some browser tabs stay open.
+You can also launch the Windows source checkout with `start.cmd` after setting up `.venv`.
+Source runs use the SDK's bundled CLI and keep `settings.json` and `logs/runs.log` in the
+repository. The first-run installer and `--check-bundle` are specific to packaged builds.
 
-## Tests
+For personal use on your own computer, the engine can also use an existing Claude Code
+sign-in (`claude`, then `/login`). That usage counts against your plan. People using
+distributed copies should use their own API keys.
 
-`python -m pytest tests` uses the real mouse and keyboard. On Linux, run it in Xvfb with a Python
-that has tkinter. `tests/test_agent.py` runs the real Claude Code engine with a scripted model.
+### Tests and real desktop trials
 
-The font in the bar is Geist, by Vercel. Its license (SIL Open Font License 1.1) is in
-`skygod/fonts/Geist-LICENSE.txt`.
-
-## Build and publish
-
-Use Python 3.14 in a fresh virtual environment on the target operating system.
+Run the same tests as CI without controlling the mouse or keyboard.
 
 ```sh
-python -m pip install -r requirements-dev.txt -c packaging/constraints.txt
-python -m PyInstaller packaging/SkyGod.spec
+python -m pytest -q tests/test_models.py tests/test_usage.py tests/test_trial.py tests/test_release.py tests/test_claude_setup.py
 ```
 
-The executable and runtime files go in `dist/SkyGod`. The constraints pin the main
-dependencies and build tools. Transitive dependencies can still change.
+**The full suite uses real desktop input.** Run `python -m pytest tests` in an isolated
+desktop session. On Linux use Xvfb and a Python installation with tkinter.
+`tests/test_agent.py` runs Claude Code with a scripted model.
 
-The **SkyGod builds** workflow runs on pull requests, pushes to main, manual runs
-and version tags. It tests both platforms and checks each extracted archive.
-Download the workflow artifacts to test on clean systems before tagging.
-Test a real task, voice input, interruption and approvals under supervision.
-Review redistribution terms and third-party notices before public distribution.
+The Windows benchmark covers 24 tasks across office, web, system, coding, media, and
+utilities. List the tasks and previous results before running them.
 
-Only a pushed version tag publishes a GitHub Release. For example, push
-`v0.1.0-beta.1` for a prerelease or `v0.1.0` for a stable release.
-Both builds must pass. The release job uses GitHub's built-in token and attaches
-both archives and SHA-256 checksums. Do not add your Claude key to CI.
+```powershell
+python -m trial --list
+python -m trial web zip
+python -m trial
+```
+
+Live trials use Claude, control the mouse and keyboard, and can leave browser tabs open.
+Close private windows first. Click or press a key to stop. Approval requests are denied
+automatically. The runner recreates `logs/trial` and writes results to `logs/trials.csv`.
+
+## Publish a release
+
+The [SkyGod builds workflow](https://github.com/tarushmohindru/SkyGod/actions/workflows/release.yml)
+builds Windows and Linux separately. It runs selected tests, packages the app with
+PyInstaller, includes dependency notices, and checks each extracted archive with
+`--help`, `--check-bundle`, and `--setup-claude`. CI needs no Anthropic API key.
+
+| Trigger | Result |
+|---|---|
+| Pull request, push to `main`, or manual run | Builds both archives and stores workflow artifacts for seven days. No release is published. |
+| Push a tag such as `v0.1.0-beta.1` | Publishes a prerelease after both builds pass. |
+| Push a tag such as `v0.1.0` | Publishes a stable release after both builds pass. |
+
+1. Push the reviewed commit to `main`. Open **Actions &rarr; SkyGod builds** and download both
+   artifacts from the successful run. Extract the workflow artifact first, then the release archive inside.
+2. Test the packages on clean desktops, including one without Claude Code. Check first-run
+   setup, a real task, voice input, interruption, and approvals. Review redistribution terms
+   and third-party notices before publishing.
+3. From the tested commit, push one unused version tag. These commands publish a beta.
+
+```sh
+git tag v0.1.0-beta.1
+git push origin v0.1.0-beta.1
+```
+
+The tag triggers a fresh build. The release job uses GitHub's built-in token to publish
+both archives and `SHA256SUMS.txt` on the [Releases page](https://github.com/tarushmohindru/SkyGod/releases).
+Use a new stable tag when the beta is ready for general release.
+
+To reproduce a build locally, activate the development environment on the target OS
+and run `python -m PyInstaller packaging/SkyGod.spec` followed by `python packaging/notices.py`.
+The output is in `dist/SkyGod`. The constraints pin the main dependencies and build tools.
+Transitive dependencies can still change.
+
+The bar uses [Geist by Vercel](https://github.com/vercel/geist-font), distributed under
+the [SIL Open Font License 1.1](skygod/fonts/Geist-LICENSE.txt).

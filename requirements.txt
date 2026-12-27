@@ -7,3 +7,4 @@ sounddevice>=0.5
 faster-whisper>=1.2
 comtypes>=1.4; sys_platform == "win32"
 PySide6-Essentials>=6.8
+platformdirs>=4.0

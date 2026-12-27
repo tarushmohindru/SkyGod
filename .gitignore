@@ -3,3 +3,26 @@ __pycache__/
 .pytest_cache/
 logs/
 settings.json
+
+# Build artifacts
+build/
+dist/
+*.egg-info/
+
+# Environment
+.env
+.env.*
+*.pem
+*.key
+
+# Python
+*.pyc
+*.pyo
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+Thumbs.db
+.DS_Store

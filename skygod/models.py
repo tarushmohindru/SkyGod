@@ -1,9 +1,9 @@
 """The models and effort levels, the user's choice, and requests such as "change the model"."""
 import json
 import re
-from pathlib import Path
+from .paths import SETTINGS_FILE
 
-FILE = Path(__file__).parents[1] / "settings.json"
+FILE = SETTINGS_FILE
 MODELS = {      # the selector shows these: name, short description
     "claude-haiku-5-5": ("Haiku 5.5", "The fastest. For simple tasks"),
     "claude-sonnet-5-6": ("Sonnet 5.6", "A good balance of speed and skill"),
@@ -73,6 +73,10 @@ def load():
 
 def save(model, effort):
     try:
-        FILE.write_text(json.dumps({"model": model, "effort": effort}), encoding="utf-8")
+        FILE.parent.mkdir(parents=True, exist_ok=True)
+        FILE.write_text(
+            json.dumps({"model": model, "effort": effort}),
+            encoding="utf-8"
+        )
     except OSError as error:
         print(f"The choice is not saved: {error}")

@@ -6,7 +6,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
-from pathlib import Path
+from .paths import LOG_FILE
 from urllib.parse import urlsplit
 
 from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions, ClaudeSDKClient,
@@ -15,7 +15,6 @@ from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions, ClaudeSDKCli
 from . import models, usage
 from .desktop import MAX_WAIT, Desktop, StepError, Stopped, Takeover, windows
 
-LOG_FILE = Path(__file__).parents[1] / "logs" / "runs.log"
 STOP_WORDS = re.compile(r"^\W*(stop|cancel|halt|wait|never mind|stop it|stop now)\W*$", re.I)
 
 SYSTEM_PROMPT = """\
@@ -223,7 +222,7 @@ class App:
 
     def write_log(self, text):
         try:
-            LOG_FILE.parent.mkdir(exist_ok=True)
+            LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
             with LOG_FILE.open("a", encoding="utf-8") as file:
                 file.write(f"{time.monotonic() - self.task_start:6.1f}  {text}\n")
         except OSError:
